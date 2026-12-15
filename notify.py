@@ -166,6 +166,42 @@ PROP_ORIGINE = "Origine"
 ORIGINE_INITIATIVE = "Initiative"
 PROP_AVANCEMENT = "Avancement déclaré"
 
+# Registre prime communautaire (2026-12) : une ligne par contribution, créée à partir de
+# l'envoi d'un Buster dans une base source (VT, coaching…). À la création, Notion recopie
+# la date et l'auteur de l'envoi dans le registre, puis en déduit le semestre. Un Buster
+# peut ensuite modifier son envoi (« Access to submission : Can edit » sur les
+# formulaires), mais Notion ne reporte rien : une date déplacée de juin à septembre
+# resterait comptée en S1. Le job resynchronise donc la date, les auteurs et le semestre
+# tant que la ligne n'est pas tranchée par le comité. Une fois la ligne Validée ou
+# Refusée, ou si un semestre Clôturé est concerné, il ne touche à rien et laisse une note
+# dans « Commentaire comité » : c'est au comité de décider.
+REGISTRE_DB_ID = "429b91c4eed1819ebeb4f0ed6f99d44a"
+SEMESTRES_DB_ID = "dc559465f9f5490890b50fb7e4e43766"
+# Relation du registre → id de la base source. Toutes ces bases nomment « Date » et
+# « Auteur » leurs champs. Projets et Klif n'y sont pas : leurs lignes sont posées par
+# le comité, pas par un formulaire que le Buster peut rouvrir.
+REGISTRE_SOURCES = {
+    "Source · VT": "9ba21440855d4d5ca05c0c5043f304fe",
+    "Source · Coaching": "432b91c4eed18198a4fbe2866a4bcc6f",
+    "Source · Action communautaire": "3663bd331a324aa7b0f3ff7816ca3aaa",
+    "Source · Action commerciale": "4e24866dc0904cc3a2f30d27e1217950",
+    "Source · Présentation": "2a3b91c4eed18084b312ddcc72685517",
+}
+SOURCE_DATE = "Date"
+SOURCE_AUTEUR = "Auteur"
+REG_DATE = "Date"
+REG_AUTEUR = "Auteur"
+REG_FICHE = "Auteur (fiche Annuaire)"
+REG_MANAGER = "Auteur manager"
+REG_SEMESTRE = "Semestre"
+REG_VALIDATION = "Validation comité"
+REG_COMMENTAIRE = "Commentaire comité"
+VALIDATIONS_FIGEES = {"Validée", "Refusée"}
+SEMESTRE_DEBUT = "Début"
+SEMESTRE_STATUT = "Statut"
+SEMESTRE_CLOTURE = "Clôturé"
+ANNUAIRE_MANAGER = "Manager"
+
 DRY_RUN = os.environ.get("DRY_RUN") == "1"
 
 
@@ -1231,6 +1267,165 @@ def ecrire_recap_hebdo(token, database_id, candidatures_db, destaff_db, aujourdh
     return True
 
 
+def personnes(prop):
+    """[(id, nom)] d'une propriété personne, dans l'ordre."""
+    return [(p["id"], p.get("name") or p["id"][:8]) for p in (prop or {}).get("people") or []]
+
+
+def date_brute(prop):
+    """Le `start` d'une propriété date, tel quel (date ou date-heure), ou None."""
+    valeur = (prop or {}).get("date")
+    return valeur.get("start") if valeur else None
+
+
+def semestres_par_debut(token):
+    """[(début, id, titre, statut)] triés par début : un semestre court jusqu'au suivant."""
+    semestres = []
+    for page in pages_de_base(token, SEMESTRES_DB_ID):
+        props = page["properties"]
+        debut = date_debut(props.get(SEMESTRE_DEBUT))
+        if debut:
+            semestres.append((debut, page["id"], titre_de(props), nom_select(props.get(SEMESTRE_STATUT))))
+    return sorted(semestres)
+
+
+def semestre_de(jour, semestres):
+    """Le semestre (id, titre, statut) qui contient `jour`, ou None."""
+    trouve = None
+    for debut, page_id, titre, statut in semestres:
+        if debut <= jour:
+            trouve = (page_id, titre, statut)
+    return trouve
+
+
+def index_annuaire(token):
+    """({id de compte Notion: id de fiche}, {ids des comptes managers d'au moins un Buster})."""
+    fiches, managers = {}, set()
+    for page in pages_de_base(token, ANNUAIRE_DB_ID):
+        props = page["properties"]
+        for compte, _ in personnes(props.get(ANNUAIRE_PERSONNE)):
+            fiches.setdefault(compte, page["id"])
+        for compte, _ in personnes(props.get(ANNUAIRE_MANAGER)):
+            managers.add(compte)
+    return fiches, managers
+
+
+def ecarts_registre(ligne, source, semestres):
+    """Ce qui diffère entre une ligne du registre et son envoi.
+
+    Retourne (proprietes_a_ecrire, constats) : `constats` décrit chaque écart en clair,
+    pour le log et pour la note au comité. Un champ vidé dans la source n'est jamais
+    recopié : on ne fait pas disparaître une date ou un auteur du registre.
+    """
+    a_ecrire, constats = {}, []
+
+    date_src = date_brute(source.get(SOURCE_DATE))
+    date_reg = date_brute(ligne.get(REG_DATE))
+    if date_src and (date_reg or "")[:10] != date_src[:10]:
+        a_ecrire[REG_DATE] = {"date": {"start": date_src}}
+        constats.append(f"date {(date_reg or 'vide')[:10]} → {date_src[:10]}")
+        nouveau = semestre_de(date.fromisoformat(date_src[:10]), semestres)
+        actuels = [r["id"] for r in (ligne.get(REG_SEMESTRE) or {}).get("relation") or []]
+        if nouveau and [sans_tirets(i) for i in actuels] != [sans_tirets(nouveau[0])]:
+            a_ecrire[REG_SEMESTRE] = {"relation": [{"id": nouveau[0]}]}
+            constats.append(f"semestre → {nouveau[1]}")
+
+    auteurs_src = personnes(source.get(SOURCE_AUTEUR))
+    auteurs_reg = personnes(ligne.get(REG_AUTEUR))
+    if auteurs_src and {a for a, _ in auteurs_src} != {a for a, _ in auteurs_reg}:
+        a_ecrire[REG_AUTEUR] = {"people": [{"id": a} for a, _ in auteurs_src]}
+        avant = ", ".join(n for _, n in auteurs_reg) or "aucun"
+        apres = ", ".join(n for _, n in auteurs_src)
+        constats.append(f"auteurs {avant} → {apres}")
+
+    return a_ecrire, constats
+
+
+def semestres_touches(ligne, a_ecrire, semestres):
+    """Statuts des semestres concernés : l'actuel de la ligne et celui où elle irait."""
+    ids = [sans_tirets(r["id"]) for r in (ligne.get(REG_SEMESTRE) or {}).get("relation") or []]
+    ids += [sans_tirets(r["id"]) for r in (a_ecrire.get(REG_SEMESTRE) or {}).get("relation") or []]
+    return {statut for _, page_id, _, statut in semestres if sans_tirets(page_id) in ids}
+
+
+def noter_au_comite(token, page_id, ligne, note):
+    """Ajoute `note` à la fin du Commentaire comité, sans toucher au texte déjà là.
+
+    Rien n'est écrit si la même note y figure déjà : le job repasse toutes les deux
+    heures, il ne doit pas la répéter.
+    """
+    existant = (ligne.get(REG_COMMENTAIRE) or {}).get("rich_text") or []
+    if note in "".join(t.get("plain_text", "") for t in existant):
+        return False
+    separateur = "\n" if existant else ""
+    texte = existant + [{"type": "text", "text": {"content": f"{separateur}{note}"}}]
+    ecrire_proprietes(token, page_id, {REG_COMMENTAIRE: {"rich_text": texte}}, f"note au comité : {note}")
+    return True
+
+
+def synchroniser_registre(token):
+    """Reporte dans le registre les modifications faites par les Busters sur leurs envois."""
+    compteurs = {"synchronisée": 0, "signalée": 0}
+    semestres = semestres_par_debut(token)
+    fiches, managers = index_annuaire(token)
+
+    envois = {}
+    for relation, base in REGISTRE_SOURCES.items():
+        try:
+            envois[relation] = {sans_tirets(p["id"]): p for p in pages_de_base(token, base)}
+        except RuntimeError as erreur:
+            # Sans la base, impossible de distinguer un envoi supprimé d'un envoi
+            # inaccessible : on laisse ces lignes de côté plutôt que d'alerter à tort.
+            print(f"  ! {relation} illisible, ses lignes ne sont pas synchronisées : {erreur}")
+
+    for page in pages_de_base(token, REGISTRE_DB_ID):
+        ligne = page["properties"]
+        nom = titre_de(ligne)
+        liens = [
+            (relation, r["id"])
+            for relation in REGISTRE_SOURCES
+            for r in (ligne.get(relation) or {}).get("relation") or []
+        ]
+        if len(liens) != 1 or liens[0][0] not in envois:
+            continue  # pas de source (reprise Excel, projet, Klif), ou plusieurs : à la main
+        relation, source_id = liens[0]
+        validation = nom_select(ligne.get(REG_VALIDATION))
+        envoi = envois[relation].get(sans_tirets(source_id))
+
+        if envoi is None:
+            if validation != "Refusée" and noter_au_comite(
+                token, page["id"], ligne, "⚠️ Envoi source supprimé par son auteur."
+            ):
+                compteurs["signalée"] += 1
+                print(f"  ⚠ envoi source supprimé : {nom}")
+            continue
+
+        a_ecrire, constats = ecarts_registre(ligne, envoi["properties"], semestres)
+        if not a_ecrire:
+            continue
+
+        if validation in VALIDATIONS_FIGEES or SEMESTRE_CLOTURE in semestres_touches(ligne, a_ecrire, semestres):
+            raison = f"ligne {validation}" if validation in VALIDATIONS_FIGEES else "semestre clôturé"
+            note = f"⚠️ Envoi modifié après coup ({raison}), non reporté : " + " ; ".join(constats) + "."
+            if noter_au_comite(token, page["id"], ligne, note):
+                compteurs["signalée"] += 1
+                print(f"  ⚠ {nom} : {' ; '.join(constats)} ({raison})")
+            continue
+
+        if REG_AUTEUR in a_ecrire:
+            comptes = [p["id"] for p in a_ecrire[REG_AUTEUR]["people"]]
+            liees = [fiches[c] for c in comptes if c in fiches]
+            a_ecrire[REG_FICHE] = {"relation": [{"id": f} for f in dict.fromkeys(liees)]}
+            a_ecrire[REG_MANAGER] = {"checkbox": any(c in managers for c in comptes)}
+            for compte in comptes:
+                if compte not in fiches:
+                    print(f"  ! pas de fiche annuaire pour un auteur de : {nom}")
+        ecrire_proprietes(token, page["id"], a_ecrire, " et ".join(f"« {k} »" for k in a_ecrire))
+        compteurs["synchronisée"] += 1
+        print(f"  → {nom} : {' ; '.join(constats)}")
+    return compteurs
+
+
 def main():
     token = env("NOTION_TOKEN")
     database_id = env("NOTION_DATABASE_ID")
@@ -1304,6 +1499,15 @@ def main():
         print(f"  {relier_fiches_buster(token, destaff_db)} demande(s) reliée(s) à leur Buster")
     else:
         print("! NOTION_DESTAFF_DB_ID absent : demandes de destaff non traitées.")
+
+    print("\nRegistre prime : report des envois modifiés")
+    try:
+        r = synchroniser_registre(token)
+        print(f"  {r['synchronisée']} ligne(s) resynchronisée(s), {r['signalée']} signalée(s) au comité")
+    except RuntimeError as erreur:
+        # Un échec ici (base non partagée avec l'intégration…) ne doit pas priver
+        # les Busters du récap hebdo qui suit.
+        print(f"  ! synchronisation du registre impossible : {erreur}")
 
     print("\nRécap hebdomadaire")
     ecrire_recap_hebdo(token, database_id, candidatures_db, destaff_db, aujourdhui)

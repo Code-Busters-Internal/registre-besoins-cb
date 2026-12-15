@@ -209,6 +209,28 @@ Le récap est découpé en deux parties, une par page : Destaff et intercontrat,
 S'il y a déjà une page pour la clé de la semaine, le job n'en crée pas d'autre : il n'y a jamais deux mails la même semaine. Pour changer les
 destinataires, modifie l'automatisation dans Notion, pas le code.
 
+## Registre prime : report des envois modifiés (`synchroniser_registre`, 2026-12-15)
+
+Un Buster peut modifier son envoi après coup (formulaires en « Access to submission : Can
+edit »), mais Notion ne reporte rien dans la ligne du **Registre prime communautaire** :
+la date, les auteurs et le semestre y ont été recopiés à la création. Le job compare donc,
+à chaque passage, chaque ligne du registre à son envoi dans les 5 bases sources (VT,
+coachings, actions communautaires, actions commerciales, présentations ; champs `Date` et
+`Auteur` partout).
+
+| Situation | Ce que fait le job |
+|---|---|
+| date ou auteurs changés, ligne `À valider` ou `Reportée`, semestre ouvert | recopie `Date`, `Semestre` (déduit de `Début` dans Semestres), `Auteur`, `Auteur (fiche Annuaire)` et `Auteur manager` |
+| même chose sur une ligne `Validée` ou `Refusée`, ou un semestre `Clôturé` concerné | ne modifie rien ; ajoute une note à la fin de `Commentaire comité` (« ⚠️ Envoi modifié après coup… ») |
+| envoi supprimé | note « ⚠️ Envoi source supprimé » (sauf ligne `Refusée`) |
+| champ vidé dans l'envoi | ignoré : on ne vide jamais le registre |
+| ligne sans source (reprise Excel), projet, Klif, ou plusieurs sources | ignorée |
+
+Les notes sont ajoutées après le texte du comité, sans le modifier, et jamais deux fois.
+Une base source illisible (non partagée avec l'intégration) est sautée avec un
+avertissement, pour ne pas prendre ses envois pour des envois supprimés. L'intégration
+doit avoir accès au registre, à Semestres, à l'annuaire et aux 5 bases sources.
+
 ## La procédure de candidature est dans le message
 
 Le lien posté est celui de **la page du besoin** — c'est l'URL que Notion expose, et
