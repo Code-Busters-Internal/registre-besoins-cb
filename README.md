@@ -119,11 +119,8 @@ motif manque ; le passage en `Rejeté` déclenche le mail au déposant.
 
 `Cadrage métier` et `Cadrage technique` ont fusionné en un seul État **`Cadrage`** : l'option
 `Cadrage métier` est renommée dans Notion (les projets gardent leur valeur) et l'option
-`Cadrage technique` est retirée. Le job ne suppose pas l'ordre du déploiement :
-`etat_cadrage` lit les options de l'État avant d'écrire et prend `Cadrage` s'il existe,
-sinon `Cadrage métier`. Écrire un nom d'option absent ferait créer une nouvelle option par
-Notion. Les anciens noms restent reconnus dans `ETATS_SUIVI_ATTENDU` ; on pourra les retirer
-une fois la fusion faite en prod.
+`Cadrage technique` est retirée. ⚠️ Le job écrit `Cadrage` : la bascule Notion se fait **le
+jour du merge**, sinon Notion créerait une option en double à la première écriture.
 
 ## Initiatives (`annoncer_initiatives`, 2026-12-15)
 

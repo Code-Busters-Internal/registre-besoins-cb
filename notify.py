@@ -147,15 +147,9 @@ PROP_SUIVI = "Suivi"
 PROP_SUIVI_DEMANDE = "Suivi demandé le"
 ANNUAIRE_PERSONNE = "Person"
 SUIVI_RELANCE_JOURS = 7
-# Fusion du 2026-12-15 : « Cadrage métier » et « Cadrage technique » ne font plus qu'un
-# seul État « Cadrage » (renommage de l'option « Cadrage métier » dans Notion). Le code
-# déployé et le schéma Notion ne changent pas au même instant : le job lit les options
-# de l'État avant d'écrire (voir etat_cadrage) et reconnaît encore les anciens noms.
-# Les anciens noms pourront être retirés une fois la fusion faite en prod.
 ETAT_CADRAGE = "Cadrage"
-ETATS_CADRAGE_AVANT_FUSION = ("Cadrage métier", "Cadrage technique")
 ETAT_EN_COURS = "En cours d'implémentation"
-ETATS_SUIVI_ATTENDU = {ETAT_CADRAGE, *ETATS_CADRAGE_AVANT_FUSION, ETAT_EN_COURS}
+ETATS_SUIVI_ATTENDU = {ETAT_CADRAGE, ETAT_EN_COURS}
 # Base « Pages de suivi des besoins », alimentée par le formulaire « Déclarer la page de
 # suivi » : un owner n'a qu'un accès en lecture à la base des besoins, il déclare donc
 # son lien ici et le job le recopie dans la colonne `Suivi` du besoin.
@@ -228,21 +222,6 @@ def besoins_dans_etat(token, database_id, etat):
     return pages_de_base(
         token, database_id, {"filter": {"property": "État", "select": {"equals": etat}}}
     )
-
-
-def etat_cadrage(token, database_id):
-    """Le nom de l'État de cadrage tel qu'il existe dans la base : « Cadrage » après la
-    fusion, « Cadrage métier » avant.
-
-    Écrire un nom d'option absent ferait créer par Notion une nouvelle option : on lit
-    donc le schéma plutôt que de supposer l'ordre du déploiement.
-    """
-    base = notion_request("GET", f"/databases/{database_id}", token)
-    options = {o.get("name") for o in ((base["properties"].get("État") or {}).get("select") or {}).get("options", [])}
-    for nom in (ETAT_CADRAGE, *ETATS_CADRAGE_AVANT_FUSION):
-        if nom in options:
-            return nom
-    return ETAT_CADRAGE
 
 
 def est_initiative(props):
@@ -524,7 +503,6 @@ def suivre_owners(token, database_id, aujourdhui):
         token, database_id, {"filter": {"property": PROP_OWNER, "relation": {"is_not_empty": True}}}
     )
     cache = {}
-    cadrage = None  # lu une seule fois, et seulement s'il faut l'écrire
     compteurs = {"compte": 0, "cadrage": 0, "demande": 0}
     for page in besoins:
         props = page["properties"]
@@ -544,11 +522,10 @@ def suivre_owners(token, database_id, aujourdhui):
             print(f"  ! fiche annuaire sans compte Notion (« {ANNUAIRE_PERSONNE} » vide) : {nom}")
 
         if etat == "Publication":
-            cadrage = cadrage or etat_cadrage(token, database_id)
-            ecrire_select(token, page["id"], "État", cadrage)
-            etat = cadrage
+            ecrire_select(token, page["id"], "État", ETAT_CADRAGE)
+            etat = ETAT_CADRAGE
             compteurs["cadrage"] += 1
-            print(f"  → owner choisi, passage en {cadrage} : {nom}")
+            print(f"  → owner choisi, passage en Cadrage : {nom}")
 
         if etat not in ETATS_SUIVI_ATTENDU or (props.get(PROP_SUIVI) or {}).get("url") or not compte:
             continue
