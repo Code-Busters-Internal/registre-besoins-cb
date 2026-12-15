@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Annonce sur Discord les besoins internes publiés, et relance ceux que personne ne prend.
 
-Le job interroge Notion, il n'attend aucun appel entrant. Trois messages :
+Le job interroge Notion, il n'attend aucun appel entrant. Quatre messages :
   - annonce : un besoin est en État = Publication et n'a pas encore été annoncé
+  - annonce d'initiative : une initiative déclarée « en cours » (Origine = Initiative,
+    État = En cours d'implémentation) n'a pas encore été annoncée
   - relance : un besoin publié depuis RELANCE_APRES_JOURS jours n'a toujours pas
     d'Owner — répétée tous les RELANCE_INTERVALLE_JOURS jours jusqu'à ce qu'il en ait un
   - rappel de pré-validation : un besoin attend en État = Pré-validation depuis
     RAPPEL_PREVALIDATION_JOURS jours — répété au même rythme tant qu'il y reste
-    (autre channel)
+    (autre channel). Les initiatives n'y figurent jamais : elles n'ont pas de Go / No-go
 
 Toute la mémoire vit dans Notion (case « Annoncé sur Discord », dates « Dernière
 relance Discord » et « Dernier rappel pré-validation »), jamais ici. Le job peut donc tourner en double, planter et redémarrer
@@ -133,7 +135,7 @@ SYNTHESE_FICHE = "Fiche Buster"
 # Owner d'un besoin. `Owner` est une relation vers l'annuaire, qu'une automatisation Notion
 # ne sait pas utiliser comme destinataire : le job recopie le compte Notion de l'owner
 # (propriété `Person` de sa fiche annuaire) dans `Owner (compte)`. Dès qu'un owner est
-# choisi par le validateur, le besoin quitte Publication pour Cadrage métier ; tant que
+# choisi par le validateur, le besoin quitte Publication pour Cadrage ; tant que
 # le lien `Suivi` est vide, le job pose `Suivi demandé le`, ce qui déclenche le mail
 # Notion demandant à l'owner de créer et déclarer sa page de suivi (relance à 7 jours).
 PROP_OWNER_COMPTE = "Owner (compte)"
@@ -145,13 +147,30 @@ PROP_SUIVI = "Suivi"
 PROP_SUIVI_DEMANDE = "Suivi demandé le"
 ANNUAIRE_PERSONNE = "Person"
 SUIVI_RELANCE_JOURS = 7
-ETATS_SUIVI_ATTENDU = {"Cadrage métier", "Cadrage technique", "En cours d'implémentation"}
+# Fusion du 2026-12-15 : « Cadrage métier » et « Cadrage technique » ne font plus qu'un
+# seul État « Cadrage » (renommage de l'option « Cadrage métier » dans Notion). Le code
+# déployé et le schéma Notion ne changent pas au même instant : le job lit les options
+# de l'État avant d'écrire (voir etat_cadrage) et reconnaît encore les anciens noms.
+# Les anciens noms pourront être retirés une fois la fusion faite en prod.
+ETAT_CADRAGE = "Cadrage"
+ETATS_CADRAGE_AVANT_FUSION = ("Cadrage métier", "Cadrage technique")
+ETAT_EN_COURS = "En cours d'implémentation"
+ETATS_SUIVI_ATTENDU = {ETAT_CADRAGE, *ETATS_CADRAGE_AVANT_FUSION, ETAT_EN_COURS}
 # Base « Pages de suivi des besoins », alimentée par le formulaire « Déclarer la page de
 # suivi » : un owner n'a qu'un accès en lecture à la base des besoins, il déclare donc
 # son lien ici et le job le recopie dans la colonne `Suivi` du besoin.
 SUIVI_DECLARATIONS_DB_ID = "8ecc3c43d7354082a87b485b1961c058"  # « Pages de suivi des projets »
 DECLARATION_LIEN = "Lien"
 DECLARATION_RECOPIE = "Recopié"
+
+# Initiatives (2026-12) : un projet déjà lancé ou terminé par un Buster, déclaré via le
+# formulaire « Déclarer une initiative ». Pas de Go / No-go : des automatisations Notion
+# posent Origine = Initiative et l'État (Terminé ou En cours d'implémentation) selon
+# « Avancement déclaré ». Le job n'en rappelle donc jamais la pré-validation, et annonce
+# sur Discord celles qui sont en cours, pour la visibilité et pour attirer des contributeurs.
+PROP_ORIGINE = "Origine"
+ORIGINE_INITIATIVE = "Initiative"
+PROP_AVANCEMENT = "Avancement déclaré"
 
 DRY_RUN = os.environ.get("DRY_RUN") == "1"
 
@@ -208,6 +227,30 @@ def pages_de_base(token, database_id, payload_base=None):
 def besoins_dans_etat(token, database_id, etat):
     return pages_de_base(
         token, database_id, {"filter": {"property": "État", "select": {"equals": etat}}}
+    )
+
+
+def etat_cadrage(token, database_id):
+    """Le nom de l'État de cadrage tel qu'il existe dans la base : « Cadrage » après la
+    fusion, « Cadrage métier » avant.
+
+    Écrire un nom d'option absent ferait créer par Notion une nouvelle option : on lit
+    donc le schéma plutôt que de supposer l'ordre du déploiement.
+    """
+    base = notion_request("GET", f"/databases/{database_id}", token)
+    options = {o.get("name") for o in ((base["properties"].get("État") or {}).get("select") or {}).get("options", [])}
+    for nom in (ETAT_CADRAGE, *ETATS_CADRAGE_AVANT_FUSION):
+        if nom in options:
+            return nom
+    return ETAT_CADRAGE
+
+
+def est_initiative(props):
+    """Vrai pour une initiative : Origine = Initiative, ou Avancement déclaré rempli
+    (seul le formulaire des initiatives le remplit, au cas où l'automatisation qui pose
+    l'Origine n'aurait pas encore tourné)."""
+    return nom_select(props.get(PROP_ORIGINE)) == ORIGINE_INITIATIVE or bool(
+        nom_select(props.get(PROP_AVANCEMENT))
     )
 
 
@@ -468,12 +511,12 @@ def recopier_comptes_contributeurs(token, database_id):
 
 
 def suivre_owners(token, database_id, aujourdhui):
-    """Pour chaque besoin avec un Owner : compte de l'owner, Cadrage métier, demande de suivi.
+    """Pour chaque besoin avec un Owner : compte de l'owner, Cadrage, demande de suivi.
 
     - recopie le compte Notion de l'owner dans `Owner (compte)` (destinataire des mails) ;
-    - un besoin encore en Publication passe en Cadrage métier : c'est le validateur qui
+    - un besoin encore en Publication passe en Cadrage : c'est le validateur qui
       choisit l'owner, et ce choix lance le cadrage ;
-    - en Cadrage métier, Cadrage technique ou En cours d'implémentation, tant que `Suivi`
+    - en Cadrage ou En cours d'implémentation, tant que `Suivi`
       est vide : pose `Suivi demandé le` (au plus tous les SUIVI_RELANCE_JOURS jours), ce
       qui déclenche le mail Notion à l'owner.
     """
@@ -481,6 +524,7 @@ def suivre_owners(token, database_id, aujourdhui):
         token, database_id, {"filter": {"property": PROP_OWNER, "relation": {"is_not_empty": True}}}
     )
     cache = {}
+    cadrage = None  # lu une seule fois, et seulement s'il faut l'écrire
     compteurs = {"compte": 0, "cadrage": 0, "demande": 0}
     for page in besoins:
         props = page["properties"]
@@ -500,10 +544,11 @@ def suivre_owners(token, database_id, aujourdhui):
             print(f"  ! fiche annuaire sans compte Notion (« {ANNUAIRE_PERSONNE} » vide) : {nom}")
 
         if etat == "Publication":
-            ecrire_select(token, page["id"], "État", "Cadrage métier")
-            etat = "Cadrage métier"
+            cadrage = cadrage or etat_cadrage(token, database_id)
+            ecrire_select(token, page["id"], "État", cadrage)
+            etat = cadrage
             compteurs["cadrage"] += 1
-            print(f"  → owner choisi, passage en Cadrage métier : {nom}")
+            print(f"  → owner choisi, passage en {cadrage} : {nom}")
 
         if etat not in ETATS_SUIVI_ATTENDU or (props.get(PROP_SUIVI) or {}).get("url") or not compte:
             continue
@@ -696,7 +741,7 @@ def messages_rappel_prevalidation(besoins):
         "👉 Chaque projet doit être **examiné avec la personne qui l'a proposé** par le "
         "responsable de sa catégorie (prévenu par e-mail au dépôt), qui renseigne ensuite le champ "
         "**Décision** : `Go` le passe en `Publication` pour lui trouver un owner — ou "
-        "directement en `Cadrage métier` si l'**Owner** est déjà renseigné et « Besoin de "
+        "directement en `Cadrage` si l'**Owner** est déjà renseigné et « Besoin de "
         "contributeurs » à `Non` ; `No-go` le passe en `Rejeté`."
     )
     lignes = []
@@ -738,6 +783,11 @@ def rappeler_prevalidations(token, database_id, webhook_url, aujourdhui):
     dus = []
     for page in besoins_dans_etat(token, database_id, "Pré-validation"):
         props = page["properties"]
+        if est_initiative(props):
+            # Pas de Go / No-go pour une initiative : la rappeler n'aurait pas de sens. Si
+            # elle reste en Pré-validation, c'est une automatisation qui n'a pas tourné :
+            # le récap hebdomadaire la signale.
+            continue
         depuis = date_debut(props.get(PROP_PREVALIDATION_DEPUIS)) or date.fromisoformat(
             page["created_time"][:10]
         )
@@ -865,6 +915,62 @@ def traiter(page, token, webhook_url, aujourdhui, candidatures):
     ecrire_date(token, page["id"], PROP_DERNIERE_RELANCE, aujourdhui)
     print(f"  → relance postée ({age} j sans owner) : {nom}")
     return "relance"
+
+
+def message_annonce_initiative(nom, phrase, categorie, porteur, url, cherche_contributeurs):
+    """L'annonce d'une initiative en cours : elle est déjà lancée, on la fait connaître,
+    et on n'appelle à contribuer que si elle l'a demandé (« Besoin de contributeurs » = Oui)."""
+    lignes = [f"🚀 **Nouvelle initiative en cours — {nom}**"]
+    if phrase:
+        lignes.append(f"> {phrase}")
+    details = " · ".join(x for x in (f"Catégorie : {categorie}" if categorie else "", f"lancée par {porteur}" if porteur else "") if x)
+    if details:
+        lignes.append(f"*{details}*")
+    if cherche_contributeurs:
+        lignes.append(f"Elle cherche des contributeurs : envie d'y participer ? → {url}")
+        lignes.append(PROCEDURE)
+    else:
+        lignes.append(f"Pour info, cette initiative ne cherche pas de contributeur → {url}")
+    return "\n".join(lignes)
+
+
+def annoncer_initiatives(token, database_id, webhook_url):
+    """Annonce une fois chaque initiative en cours. Retourne le nombre d'annonces.
+
+    Même mémoire que les annonces de projets : la case « Annoncé sur Discord ». Pas de
+    relance : une initiative a déjà un porteur. Une initiative déclarée directement
+    Terminée n'est pas annoncée (rien à rejoindre). Pour une initiative, une valeur vide
+    de « Besoin de contributeurs » vaut Non : la question est posée dans le formulaire.
+    """
+    pages = pages_de_base(
+        token,
+        database_id,
+        {
+            "filter": {
+                "and": [
+                    {"property": "État", "select": {"equals": ETAT_EN_COURS}},
+                    {"property": PROP_ORIGINE, "select": {"equals": ORIGINE_INITIATIVE}},
+                    {"property": PROP_ANNONCE, "checkbox": {"equals": False}},
+                ]
+            }
+        },
+    )
+    for page in pages:
+        props = page["properties"]
+        nom = titre_de(props) or "(sans titre)"
+        phrase = texte_riche(props.get(PROP_PHRASE)) or texte_riche(props.get(PROP_PHRASE_AVANT_20261008))
+        message = message_annonce_initiative(
+            nom,
+            phrase,
+            nom_select(props.get("Catégorie")),
+            nom_createur(props.get("Créé par")),
+            page["url"],
+            nom_select(props.get(PROP_CONTRIBUTEURS)) == "Oui",
+        )
+        post_discord(webhook_url, message)
+        cocher(token, page["id"], PROP_ANNONCE)
+        print(f"  → initiative annoncée : {nom}")
+    return len(pages)
 
 
 # Récap hebdomadaire (2026-10-12) : au premier passage de chaque semaine, le job écrit une
@@ -1017,7 +1123,9 @@ def analyser_projets(token, database_id, candidatures_db, aujourdhui):
         if cree_le(page) >= depuis:
             r["nouveau"].append((libelle, f"proposé par {nom_createur(props.get('Créé par'))}, {etat}", url))
 
-        if etat == "Pré-validation":
+        if etat == "Pré-validation" and est_initiative(props):
+            r["critique"].append((libelle, "initiative restée en Pré-validation : l'automatisation « Avancement déclaré » n'a pas réglé l'État", url))
+        elif etat == "Pré-validation":
             entree = date_debut(props.get(PROP_PREVALIDATION_DEPUIS)) or cree_le(page)
             age = (aujourdhui - entree).days
             if nom_select(props.get("Décision")) == "No-go" and not texte_riche(props.get(PROP_MOTIF_REJET)):
@@ -1182,7 +1290,7 @@ def main():
     else:
         print("  ! NOTION_SUIVI_BESOINS_DB_ID absent : liens déclarés par les owners non recopiés.")
     o = suivre_owners(token, database_id, aujourdhui)
-    print(f"  {o['compte']} compte(s) d'owner renseigné(s), {o['cadrage']} passage(s) en Cadrage métier, {o['demande']} demande(s) de page de suivi")
+    print(f"  {o['compte']} compte(s) d'owner renseigné(s), {o['cadrage']} passage(s) en Cadrage, {o['demande']} demande(s) de page de suivi")
     print(f"  {recopier_comptes_contributeurs(token, database_id)} projet(s) aux comptes de contributeurs mis à jour\n")
 
     pages = besoins_dans_etat(token, database_id, "Publication")
@@ -1196,6 +1304,10 @@ def main():
             annonces += 1
         elif resultat == "relance":
             relances += 1
+
+    print("\nInitiatives en cours")
+    initiatives = annoncer_initiatives(token, database_id, webhook_url)
+    print(f"  {initiatives} initiative(s) annoncée(s)")
 
     if webhook_prevalidation:
         rappels = rappeler_prevalidations(token, database_id, webhook_prevalidation, aujourdhui)
@@ -1219,7 +1331,7 @@ def main():
     print("\nRécap hebdomadaire")
     ecrire_recap_hebdo(token, database_id, candidatures_db, destaff_db, aujourdhui)
 
-    print(f"\nTerminé : {annonces} annonce(s), {relances} relance(s), {rappels} rappel(s) de pré-validation.")
+    print(f"\nTerminé : {annonces} annonce(s), {initiatives} initiative(s) annoncée(s), {relances} relance(s), {rappels} rappel(s) de pré-validation.")
 
 
 if __name__ == "__main__":

@@ -24,7 +24,7 @@ Une **base unique** (dans Notion) qui liste chaque besoin interne avec ses infos
 - **Créé par** — qui a déposé le besoin _(champ système, auto-rempli)_. Un champ **Demandeur** (relation vers l'annuaire) existait pour distinguer le demandeur métier du déposant ; **supprimé le 2026-08-11**, il n'a jamais été rempli autrement qu'en doublon de `Créé par` et faisait courir le risque de notifier la mauvaise personne. À recréer si le cas « déposer pour le compte d'un tiers » se présente vraiment.
 - **Owner** — qui porte/dirige le projet une fois lancé
 - **Contributeurs** — qui bosse dessus
-- **État d'avancement** — Pré-validation · Cadrage métier · Publication · Cadrage technique · En cours d'implémentation · En pause · Livré · **Rejeté** _(`Rejeté` ajouté le 2026-08-13 : le « no-go » de la commission n'avait aucune représentation dans le modèle)_
+- **État d'avancement** — Pré-validation · Publication · **Cadrage** · En cours d'implémentation · En pause · Terminé · **Rejeté** _(`Cadrage métier` et `Cadrage technique` fusionnés en `Cadrage` le 2026-12-15, voir en fin de document)_. Historique : _(`Rejeté` ajouté le 2026-08-13 : le « no-go » de la commission n'avait aucune représentation dans le modèle)_
 - **Motif de rejet** — pourquoi le besoin n'est pas retenu (doublon, hors périmètre, pas prioritaire…), rempli par la commission au passage en `Rejeté` _(ajouté 2026-08-13)_. Sert de mémoire : sans motif écrit, la même idée est redéposée à l'identique quelques mois plus tard.
 - **Criticité / priorité** — **fixée par le Codir/la commission de validation, jamais par le demandeur** (cf. Processus de validation)
 - **Date de delivery** visée
@@ -390,3 +390,13 @@ _Premier call de confrontation du socle v1 à un usage métier réel. Valmon fai
 
 ---
 _Essence issue des CR de cadrage dans `meeting/` et du `journal.md`. Créé le 2026-07-10, mis à jour le 2026-08-05 (call Nicolas Girodet), le 2026-08-11 (call Ahmed du 2026-08-10) puis le 2026-08-13 (prépa Codir : Training, Type au formulaire, Domaine tech, Rejeté + Motif de rejet, introduction de la page) et le **2026-09-08 (sortie des VT et des coachings du périmètre : suppression du champ `Type` et du mode « assignation directe » ; refonte du formulaire de dépôt : `Objectif` → `Le besoin en une phrase`, ajout de `Détails et valeur ajoutée` et de `Besoin de contributeurs` ; limite Notion sur les droits par ligne ; mise à jour de la spec sur l'état réel constaté dans Notion)**._
+
+### Fusion du Cadrage et initiatives — 2026-12-15
+
+**Cadrage** : `Cadrage métier` et `Cadrage technique` deviennent un seul État `Cadrage`. La distinction n'était pas tenue en pratique (un seul projet en Cadrage technique au 2026-12-15, « Enregistrement de réunion »). Ordre de bascule : renommer l'option `Cadrage métier` en `Cadrage` dans l'UI (les valeurs suivent), passer le projet en Cadrage technique en `Cadrage`, retirer l'option `Cadrage technique`, et mettre `"Cadrage"` dans la formule de l'automatisation « Décision Go ». Le job lit les options de l'État avant d'écrire (`etat_cadrage`) : il fonctionne avant comme après la bascule, sans recréer d'option.
+
+**Initiatives** : un Buster peut déclarer un projet qu'il a déjà lancé ou terminé (formulaire « 🚀 Déclarer une initiative », propriétés `Origine` et `Avancement déclaré`). Des automatisations Notion posent `Origine = Initiative`, `Décision = Go` et l'État (`Terminé` → ligne dans le registre de la prime ; `En cours` → `En cours d'implémentation`). Le job :
+- annonce une fois sur Discord chaque initiative en cours, avec appel à contribuer seulement si `Besoin de contributeurs = Oui` ;
+- n'inclut jamais une initiative dans le rappel de pré-validation ;
+- signale en critique, dans le récap hebdo, une initiative restée en Pré-validation.
+

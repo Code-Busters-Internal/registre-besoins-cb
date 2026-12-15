@@ -106,7 +106,7 @@ s'appliquent qu'à un besoin en `Pré-validation`.
 
 | `Décision` | Owner renseigné et `Besoin de contributeurs = Non` ? | Nouvel État |
 |---|---|---|
-| `Go` | oui | `Cadrage métier` |
+| `Go` | oui | `Cadrage` |
 | `Go` | non | `Publication` (on y cherche l'owner, relances comprises) |
 | `No-go` | — | `Rejeté`, **par ce job**, et seulement si `Motif de rejet` est rempli |
 
@@ -114,6 +114,29 @@ Le No-go est appliqué par le job (`appliquer_nogos`) et non par Notion : les au
 Notion n'ont pas de condition « texte non vide », la règle « pas de No-go sans motif »
 (2026-10-06) n'y est donc pas exprimable. Le validateur reçoit un rappel Notion tant que le
 motif manque ; le passage en `Rejeté` déclenche le mail au déposant.
+
+## Un seul État « Cadrage » (2026-12-15)
+
+`Cadrage métier` et `Cadrage technique` ont fusionné en un seul État **`Cadrage`** : l'option
+`Cadrage métier` est renommée dans Notion (les projets gardent leur valeur) et l'option
+`Cadrage technique` est retirée. Le job ne suppose pas l'ordre du déploiement :
+`etat_cadrage` lit les options de l'État avant d'écrire et prend `Cadrage` s'il existe,
+sinon `Cadrage métier`. Écrire un nom d'option absent ferait créer une nouvelle option par
+Notion. Les anciens noms restent reconnus dans `ETATS_SUIVI_ATTENDU` ; on pourra les retirer
+une fois la fusion faite en prod.
+
+## Initiatives (`annoncer_initiatives`, 2026-12-15)
+
+Une **initiative** est un projet déjà lancé ou terminé par un Buster, déclaré avec le
+formulaire « 🚀 Déclarer une initiative ». Elle n'a pas de Go / No-go : des automatisations
+Notion lisent `Avancement déclaré` et posent `Origine = Initiative` et l'État
+(`Terminé` ou `En cours d'implémentation`).
+
+| Condition | Effet |
+|---|---|
+| `Origine = Initiative`, `État = En cours d'implémentation`, `Annoncé sur Discord` décoché | annonce « 🚀 Nouvelle initiative en cours » sur le channel des Busters, puis case cochée. Appel à contribuer seulement si `Besoin de contributeurs = Oui` (vide = Non pour une initiative). Pas de relance. |
+| initiative déclarée directement `Terminé` | pas d'annonce |
+| initiative (`Origine = Initiative` ou `Avancement déclaré` rempli) en `Pré-validation` | jamais dans le rappel de pré-validation ; signalée **en critique** dans le récap hebdo (l'automatisation n'a pas réglé l'État) |
 
 ## Owner et page de suivi (`suivre_owners`, `recopier_declarations_suivi`)
 
@@ -125,8 +148,8 @@ d'une automatisation Notion : le job recopie le compte Notion de l'owner (propri
 | Condition | Écriture |
 |---|---|
 | `Owner` renseigné, `Owner (compte)` différent | `Owner (compte)` = compte de l'owner |
-| `Owner` renseigné et `État = Publication` | `État = Cadrage métier` (le Go le fait déjà directement si l'owner est choisi avant) |
-| Cadrage métier, Cadrage technique ou En cours d'implémentation, `Suivi` vide, dernière demande ≥ 7 j | `Suivi demandé le` = aujourd'hui → mail Notion à l'owner |
+| `Owner` renseigné et `État = Publication` | `État = Cadrage` (le Go le fait déjà directement si l'owner est choisi avant) |
+| Cadrage ou En cours d'implémentation, `Suivi` vide, dernière demande ≥ 7 j | `Suivi demandé le` = aujourd'hui → mail Notion à l'owner |
 | Ligne non recopiée dans « Pages de suivi des projets » | `Suivi` du projet = lien déclaré, ligne cochée `Recopié` |
 | `Contributeurs (comptes)` différent des comptes des fiches `Contributeurs` | `Contributeurs (comptes)` = ces comptes (sert la vue « 🌟 Mon impact », qui filtre sur « moi ») |
 
@@ -154,7 +177,7 @@ propriétés** sur la base des demandes : les mails partent des automatisations 
 tournant qu'en semaine, seule la dernière tranche écoulée est notifiée.
 
 L'automatisation `Go` calcule l'État par une formule :
-`if(and(not(empty(Page.Owner)), Page.Besoin de contributeurs == "Non"), "Cadrage métier", "Publication")`.
+`if(and(not(empty(Page.Owner)), Page.Besoin de contributeurs == "Non"), "Cadrage", "Publication")`.
 Il faut donc renseigner l'Owner et `Besoin de contributeurs` **avant** de mettre `Go`.
 Testé le 2026-10-02 sur les quatre combinaisons, État mis à jour en ~10 s.
 
