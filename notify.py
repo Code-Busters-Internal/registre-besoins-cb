@@ -150,6 +150,11 @@ SUIVI_RELANCE_JOURS = 7
 ETAT_CADRAGE = "Cadrage"
 ETAT_EN_COURS = "En cours d'implémentation"
 ETATS_SUIVI_ATTENDU = {ETAT_CADRAGE, ETAT_EN_COURS}
+# Appel à contributeurs (2026-12-15) : une fois l'owner choisi, un appel sur Discord puis
+# une seule relance, tant que « Besoin de contributeurs » reste à Oui.
+PROP_APPEL_CONTRIBUTEURS = "Appel contributeurs le"
+PROP_RELANCE_CONTRIBUTEURS = "Relance contributeurs le"
+APPEL_RELANCE_JOURS = 21
 # Base « Pages de suivi des besoins », alimentée par le formulaire « Déclarer la page de
 # suivi » : un owner n'a qu'un accès en lecture à la base des besoins, il déclare donc
 # son lien ici et le job le recopie dans la colonne `Suivi` du besoin.
@@ -986,6 +991,100 @@ def annoncer_initiatives(token, database_id, webhook_url):
     return len(pages)
 
 
+def cherche_contributeurs_de(props):
+    """« Besoin de contributeurs » lu comme le reste du job : vide vaut Oui pour une
+    proposition, Non pour une initiative (la question est posée dans son formulaire)."""
+    valeur = nom_select(props.get(PROP_CONTRIBUTEURS))
+    if valeur:
+        return valeur == "Oui"
+    return not est_initiative(props)
+
+
+def message_appel_contributeurs(nom, phrase, owner, url):
+    lignes = [f"🙌 **On cherche des contributeurs — {nom}**"]
+    if phrase:
+        lignes.append(f"> {phrase}")
+    if owner:
+        lignes.append(f"*Le projet est lancé, porté par {owner}.*")
+    lignes.append(f"Envie d'y participer ? → {url}")
+    lignes.append(PROCEDURE)
+    return "\n".join(lignes)
+
+
+def message_relance_contributeurs(nom, phrase, owner, url):
+    lignes = [f"⏰ **Toujours besoin de renfort — {nom}**"]
+    if phrase:
+        lignes.append(f"> {phrase}")
+    if owner:
+        lignes.append(f"*{owner} cherche encore des contributeurs.*")
+    lignes.append(f"Un coup de main ? → {url}")
+    lignes.append(PROCEDURE)
+    return "\n".join(lignes)
+
+
+def appeler_contributeurs(token, database_id, webhook_url, aujourdhui):
+    """Appel à contributeurs pour les projets lancés, distinct de la recherche d'owner.
+
+    Un projet en Cadrage ou En cours d'implémentation, avec « Besoin de contributeurs »
+    à Oui, reçoit un appel sur Discord, puis une seule relance APPEL_RELANCE_JOURS jours
+    plus tard si le champ est toujours à Oui. Passer le champ à Non arrête tout. Les deux
+    dates servent de mémoire, comme « Annoncé sur Discord » pour les annonces.
+
+    Une proposition doit avoir un owner (c'est lui qui choisit ses contributeurs). Une
+    initiative a déjà été annoncée avec son appel s'il y avait lieu (annoncer_initiatives) :
+    on note juste la date, sans poster, pour que la relance parte à la bonne échéance.
+    Retourne {"appel": n, "relance": n}.
+    """
+    pages = pages_de_base(
+        token,
+        database_id,
+        {
+            "filter": {
+                "or": [
+                    {"property": "État", "select": {"equals": etat}}
+                    for etat in sorted(ETATS_SUIVI_ATTENDU)
+                ]
+            }
+        },
+    )
+    compteurs = {"appel": 0, "relance": 0}
+    for page in pages:
+        props = page["properties"]
+        if not cherche_contributeurs_de(props):
+            continue
+        initiative = est_initiative(props)
+        if not initiative and not a_une_relation(props.get(PROP_OWNER)):
+            continue
+        nom = titre_de(props) or "(sans titre)"
+        phrase = texte_riche(props.get(PROP_PHRASE)) or texte_riche(props.get(PROP_PHRASE_AVANT_20261008))
+        owner = noms_personnes(props.get(PROP_OWNER_COMPTE)) or (
+            nom_createur(props.get("Créé par")) if initiative else ""
+        )
+        appel_le = date_debut(props.get(PROP_APPEL_CONTRIBUTEURS))
+
+        if appel_le is None:
+            if initiative:
+                if coche(props.get(PROP_ANNONCE)):
+                    ecrire_date(token, page["id"], PROP_APPEL_CONTRIBUTEURS, aujourdhui)
+                    print(f"  · {nom} : initiative déjà annoncée avec son appel, date notée")
+                continue
+            post_discord(webhook_url, message_appel_contributeurs(nom, phrase, owner, page["url"]))
+            ecrire_date(token, page["id"], PROP_APPEL_CONTRIBUTEURS, aujourdhui)
+            compteurs["appel"] += 1
+            print(f"  → appel à contributeurs posté : {nom}")
+            continue
+
+        if date_debut(props.get(PROP_RELANCE_CONTRIBUTEURS)) is not None:
+            continue
+        if (aujourdhui - appel_le).days < APPEL_RELANCE_JOURS:
+            continue
+        post_discord(webhook_url, message_relance_contributeurs(nom, phrase, owner, page["url"]))
+        ecrire_date(token, page["id"], PROP_RELANCE_CONTRIBUTEURS, aujourdhui)
+        compteurs["relance"] += 1
+        print(f"  → relance de l'appel à contributeurs postée : {nom}")
+    return compteurs
+
+
 # Récap hebdomadaire (2026-10-12) : au premier passage de chaque semaine, le job écrit une
 # page dans « 📋 Récaps hebdomadaires » puis remplit « Envoyé le » ; une automatisation
 # Notion, déclenchée par cette date, envoie son « Résumé » par mail à l'animateur
@@ -1481,6 +1580,12 @@ def main():
     initiatives = annoncer_initiatives(token, database_id, webhook_url)
     print(f"  {initiatives} initiative(s) annoncée(s)")
 
+    # Après les initiatives : une initiative annoncée à l'instant reçoit sa date d'appel
+    # dès ce passage.
+    print("\nAppels à contributeurs")
+    ap = appeler_contributeurs(token, database_id, webhook_url, aujourdhui)
+    print(f"  {ap['appel']} appel(s), {ap['relance']} relance(s)")
+
     if webhook_prevalidation:
         rappels = rappeler_prevalidations(token, database_id, webhook_prevalidation, aujourdhui)
     else:
@@ -1512,7 +1617,7 @@ def main():
     print("\nRécap hebdomadaire")
     ecrire_recap_hebdo(token, database_id, candidatures_db, destaff_db, aujourdhui)
 
-    print(f"\nTerminé : {annonces} annonce(s), {initiatives} initiative(s) annoncée(s), {relances} relance(s), {rappels} rappel(s) de pré-validation.")
+    print(f"\nTerminé : {annonces} annonce(s), {initiatives} initiative(s) annoncée(s), {relances} relance(s), {ap['appel']} appel(s) et {ap['relance']} relance(s) à contributeurs, {rappels} rappel(s) de pré-validation.")
 
 
 if __name__ == "__main__":

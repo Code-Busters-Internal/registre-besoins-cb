@@ -135,6 +135,27 @@ Notion lisent `Avancement déclaré` et posent `Origine = Initiative` et l'État
 | initiative déclarée directement `Terminé` | pas d'annonce |
 | initiative (`Origine = Initiative` ou `Avancement déclaré` rempli) en `Pré-validation` | jamais dans le rappel de pré-validation ; signalée **en critique** dans le récap hebdo (l'automatisation n'a pas réglé l'État) |
 
+Une initiative annoncée avec appel à contribuer reçoit ensuite sa date d'appel (voir
+ci-dessous), ce qui lui donne droit à la relance unique.
+
+## Appel à contributeurs (`appeler_contributeurs`, 2026-12-15)
+
+La recherche d'**owner** (annonce et relances d'un projet en Publication) et la recherche de
+**contributeurs** sont deux appels distincts. Le second porte sur les projets lancés et se
+pilote avec le champ `Besoin de contributeurs` (vide = Oui pour une proposition, Non pour
+une initiative) ; il ne crée pas d'État supplémentaire.
+
+| Condition (État `Cadrage` ou `En cours d'implémentation`, `Besoin de contributeurs` = Oui) | Effet |
+|---|---|
+| proposition avec Owner, `Appel contributeurs le` vide | message « 🙌 On cherche des contributeurs » sur le channel des Busters, date posée |
+| initiative déjà annoncée, `Appel contributeurs le` vide | date posée sans message (l'annonce contenait l'appel) |
+| `Appel contributeurs le` ≥ 21 jours, `Relance contributeurs le` vide | **une seule** relance « ⏰ Toujours besoin de renfort », date posée |
+| `Relance contributeurs le` remplie | plus rien |
+| `Besoin de contributeurs` = Non | rien : l'owner l'y passe quand son équipe est complète |
+
+Le champ est modifiable par tous les Busters (comme le reste de la base) : le pire cas est
+un appel de trop ou manqué, visible dans l'historique de la page.
+
 ## Owner et page de suivi (`suivre_owners`, `recopier_declarations_suivi`)
 
 C'est le **validateur** qui choisit l'`Owner` d'un besoin ; l'owner choisit ensuite les
