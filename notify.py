@@ -1409,12 +1409,13 @@ def index_annuaire(token):
     return fiches, managers
 
 
-def ecarts_registre(ligne, source, semestres):
+def ecarts_registre(ligne, source, semestres, comparer_auteurs=True):
     """Ce qui diffère entre une ligne du registre et son envoi.
 
     Retourne (proprietes_a_ecrire, constats) : `constats` décrit chaque écart en clair,
     pour le log et pour la note au comité. Un champ vidé dans la source n'est jamais
     recopié : on ne fait pas disparaître une date ou un auteur du registre.
+    `comparer_auteurs` est faux pour une contribution éclatée en une ligne par personne.
     """
     a_ecrire, constats = {}, []
 
@@ -1431,7 +1432,7 @@ def ecarts_registre(ligne, source, semestres):
 
     auteurs_src = personnes(source.get(SOURCE_AUTEUR))
     auteurs_reg = personnes(ligne.get(REG_AUTEUR))
-    if auteurs_src and {a for a, _ in auteurs_src} != {a for a, _ in auteurs_reg}:
+    if comparer_auteurs and auteurs_src and {a for a, _ in auteurs_src} != {a for a, _ in auteurs_reg}:
         a_ecrire[REG_AUTEUR] = {"people": [{"id": a} for a, _ in auteurs_src]}
         avant = ", ".join(n for _, n in auteurs_reg) or "aucun"
         apres = ", ".join(n for _, n in auteurs_src)
@@ -1477,14 +1478,25 @@ def synchroniser_registre(token):
             # inaccessible : on laisse ces lignes de côté plutôt que d'alerter à tort.
             print(f"  ! {relation} illisible, ses lignes ne sont pas synchronisées : {erreur}")
 
+    lignes = []
     for page in pages_de_base(token, REGISTRE_DB_ID):
+        liens = [
+            (relation, sans_tirets(r["id"]))
+            for relation in REGISTRE_SOURCES
+            for r in (page["properties"].get(relation) or {}).get("relation") or []
+        ]
+        lignes.append((page, liens))
+    # Une contribution à plusieurs a pu être éclatée en une ligne par personne (reprise du
+    # 2026-12-01) : chaque ligne porte alors un seul des auteurs de l'envoi. Y recopier les
+    # auteurs de l'envoi compterait plusieurs fois les mêmes personnes.
+    nb_lignes = {}
+    for _, liens in lignes:
+        for lien in liens:
+            nb_lignes[lien] = nb_lignes.get(lien, 0) + 1
+
+    for page, liens in lignes:
         ligne = page["properties"]
         nom = titre_de(ligne)
-        liens = [
-            (relation, r["id"])
-            for relation in REGISTRE_SOURCES
-            for r in (ligne.get(relation) or {}).get("relation") or []
-        ]
         if len(liens) != 1 or liens[0][0] not in envois:
             continue  # pas de source (reprise Excel, projet, Klif), ou plusieurs : à la main
         relation, source_id = liens[0]
@@ -1499,7 +1511,9 @@ def synchroniser_registre(token):
                 print(f"  ⚠ envoi source supprimé : {nom}")
             continue
 
-        a_ecrire, constats = ecarts_registre(ligne, envoi["properties"], semestres)
+        a_ecrire, constats = ecarts_registre(
+            ligne, envoi["properties"], semestres, comparer_auteurs=nb_lignes[liens[0]] == 1
+        )
         if not a_ecrire:
             continue
 
