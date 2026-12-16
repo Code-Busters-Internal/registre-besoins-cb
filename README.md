@@ -106,7 +106,7 @@ s'appliquent qu'à un besoin en `Pré-validation`.
 
 | `Décision` | Owner renseigné et `Besoin de contributeurs = Non` ? | Nouvel État |
 |---|---|---|
-| `Go` | oui | `Cadrage métier` |
+| `Go` | oui | `Cadrage` |
 | `Go` | non | `Publication` (on y cherche l'owner, relances comprises) |
 | `No-go` | — | `Rejeté`, **par ce job**, et seulement si `Motif de rejet` est rempli |
 
@@ -114,6 +114,47 @@ Le No-go est appliqué par le job (`appliquer_nogos`) et non par Notion : les au
 Notion n'ont pas de condition « texte non vide », la règle « pas de No-go sans motif »
 (2026-10-06) n'y est donc pas exprimable. Le validateur reçoit un rappel Notion tant que le
 motif manque ; le passage en `Rejeté` déclenche le mail au déposant.
+
+## Un seul État « Cadrage » (2026-12-15)
+
+`Cadrage métier` et `Cadrage technique` ont fusionné en un seul État **`Cadrage`** : l'option
+`Cadrage métier` est renommée dans Notion (les projets gardent leur valeur) et l'option
+`Cadrage technique` est retirée. ⚠️ Le job écrit `Cadrage` : la bascule Notion se fait **le
+jour du merge**, sinon Notion créerait une option en double à la première écriture.
+
+## Initiatives (`annoncer_initiatives`, 2026-12-15)
+
+Une **initiative** est un projet déjà lancé ou terminé par un Buster, déclaré avec le
+formulaire « 🚀 Déclarer une initiative ». Elle n'a pas de Go / No-go : des automatisations
+Notion lisent `Avancement déclaré` et posent `Origine = Initiative` et l'État
+(`Terminé` ou `En cours d'implémentation`).
+
+| Condition | Effet |
+|---|---|
+| `Origine = Initiative`, `État = En cours d'implémentation`, `Annoncé sur Discord` décoché | annonce « 🚀 Nouvelle initiative en cours » sur le channel des Busters, puis case cochée. Appel à contribuer seulement si `Besoin de contributeurs = Oui` (vide = Non pour une initiative). Pas de relance. |
+| initiative déclarée directement `Terminé` | pas d'annonce |
+| initiative (`Origine = Initiative` ou `Avancement déclaré` rempli) en `Pré-validation` | jamais dans le rappel de pré-validation ; signalée **en critique** dans le récap hebdo (l'automatisation n'a pas réglé l'État) |
+
+Une initiative annoncée avec appel à contribuer reçoit ensuite sa date d'appel (voir
+ci-dessous), ce qui lui donne droit à la relance unique.
+
+## Appel à contributeurs (`appeler_contributeurs`, 2026-12-15)
+
+La recherche d'**owner** (annonce et relances d'un projet en Publication) et la recherche de
+**contributeurs** sont deux appels distincts. Le second porte sur les projets lancés et se
+pilote avec le champ `Besoin de contributeurs` (vide = Oui pour une proposition, Non pour
+une initiative) ; il ne crée pas d'État supplémentaire.
+
+| Condition (État `Cadrage` ou `En cours d'implémentation`, `Besoin de contributeurs` = Oui) | Effet |
+|---|---|
+| proposition avec Owner, `Appel contributeurs le` vide | message « 🙌 On cherche des contributeurs » sur le channel des Busters, date posée |
+| initiative déjà annoncée, `Appel contributeurs le` vide | date posée sans message (l'annonce contenait l'appel) |
+| `Appel contributeurs le` ≥ 21 jours, `Relance contributeurs le` vide | **une seule** relance « ⏰ Toujours besoin de renfort », date posée |
+| `Relance contributeurs le` remplie | plus rien |
+| `Besoin de contributeurs` = Non | rien : l'owner l'y passe quand son équipe est complète |
+
+Le champ est modifiable par tous les Busters (comme le reste de la base) : le pire cas est
+un appel de trop ou manqué, visible dans l'historique de la page.
 
 ## Owner et page de suivi (`suivre_owners`, `recopier_declarations_suivi`)
 
@@ -125,8 +166,8 @@ d'une automatisation Notion : le job recopie le compte Notion de l'owner (propri
 | Condition | Écriture |
 |---|---|
 | `Owner` renseigné, `Owner (compte)` différent | `Owner (compte)` = compte de l'owner |
-| `Owner` renseigné et `État = Publication` | `État = Cadrage métier` (le Go le fait déjà directement si l'owner est choisi avant) |
-| Cadrage métier, Cadrage technique ou En cours d'implémentation, `Suivi` vide, dernière demande ≥ 7 j | `Suivi demandé le` = aujourd'hui → mail Notion à l'owner |
+| `Owner` renseigné et `État = Publication` | `État = Cadrage` (le Go le fait déjà directement si l'owner est choisi avant) |
+| Cadrage ou En cours d'implémentation, `Suivi` vide, dernière demande ≥ 7 j | `Suivi demandé le` = aujourd'hui → mail Notion à l'owner |
 | Ligne non recopiée dans « Pages de suivi des projets » | `Suivi` du projet = lien déclaré, ligne cochée `Recopié` |
 | `Contributeurs (comptes)` différent des comptes des fiches `Contributeurs` | `Contributeurs (comptes)` = ces comptes (sert la vue « 🌟 Mon impact », qui filtre sur « moi ») |
 
@@ -154,7 +195,7 @@ propriétés** sur la base des demandes : les mails partent des automatisations 
 tournant qu'en semaine, seule la dernière tranche écoulée est notifiée.
 
 L'automatisation `Go` calcule l'État par une formule :
-`if(and(not(empty(Page.Owner)), Page.Besoin de contributeurs == "Non"), "Cadrage métier", "Publication")`.
+`if(and(not(empty(Page.Owner)), Page.Besoin de contributeurs == "Non"), "Cadrage", "Publication")`.
 Il faut donc renseigner l'Owner et `Besoin de contributeurs` **avant** de mettre `Go`.
 Testé le 2026-10-02 sur les quatre combinaisons, État mis à jour en ~10 s.
 
@@ -188,6 +229,28 @@ Le récap est découpé en deux parties, une par page : Destaff et intercontrat,
 
 S'il y a déjà une page pour la clé de la semaine, le job n'en crée pas d'autre : il n'y a jamais deux mails la même semaine. Pour changer les
 destinataires, modifie l'automatisation dans Notion, pas le code.
+
+## Registre prime : report des envois modifiés (`synchroniser_registre`, 2026-12-15)
+
+Un Buster peut modifier son envoi après coup (formulaires en « Access to submission : Can
+edit »), mais Notion ne reporte rien dans la ligne du **Registre prime communautaire** :
+la date, les auteurs et le semestre y ont été recopiés à la création. Le job compare donc,
+à chaque passage, chaque ligne du registre à son envoi dans les 5 bases sources (VT,
+coachings, actions communautaires, actions commerciales, présentations ; champs `Date` et
+`Auteur` partout).
+
+| Situation | Ce que fait le job |
+|---|---|
+| date ou auteurs changés, ligne `À valider` ou `Reportée`, semestre ouvert | recopie `Date`, `Semestre` (déduit de `Début` dans Semestres), `Auteur`, `Auteur (fiche Annuaire)` et `Auteur manager` |
+| même chose sur une ligne `Validée` ou `Refusée`, ou un semestre `Clôturé` concerné | ne modifie rien ; ajoute une note à la fin de `Commentaire comité` (« ⚠️ Envoi modifié après coup… ») |
+| envoi supprimé | note « ⚠️ Envoi source supprimé » (sauf ligne `Refusée`) |
+| champ vidé dans l'envoi | ignoré : on ne vide jamais le registre |
+| ligne sans source (reprise Excel), projet, Klif, ou plusieurs sources | ignorée |
+
+Les notes sont ajoutées après le texte du comité, sans le modifier, et jamais deux fois.
+Une base source illisible (non partagée avec l'intégration) est sautée avec un
+avertissement, pour ne pas prendre ses envois pour des envois supprimés. L'intégration
+doit avoir accès au registre, à Semestres, à l'annuaire et aux 5 bases sources.
 
 ## La procédure de candidature est dans le message
 

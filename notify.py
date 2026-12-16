@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Annonce sur Discord les besoins internes publiés, et relance ceux que personne ne prend.
 
-Le job interroge Notion, il n'attend aucun appel entrant. Trois messages :
+Le job interroge Notion, il n'attend aucun appel entrant. Quatre messages :
   - annonce : un besoin est en État = Publication et n'a pas encore été annoncé
+  - annonce d'initiative : une initiative déclarée « en cours » (Origine = Initiative,
+    État = En cours d'implémentation) n'a pas encore été annoncée
   - relance : un besoin publié depuis RELANCE_APRES_JOURS jours n'a toujours pas
     d'Owner — répétée tous les RELANCE_INTERVALLE_JOURS jours jusqu'à ce qu'il en ait un
   - rappel de pré-validation : un besoin attend en État = Pré-validation depuis
     RAPPEL_PREVALIDATION_JOURS jours — répété au même rythme tant qu'il y reste
-    (autre channel)
+    (autre channel). Les initiatives n'y figurent jamais : elles n'ont pas de Go / No-go
 
 Toute la mémoire vit dans Notion (case « Annoncé sur Discord », dates « Dernière
 relance Discord » et « Dernier rappel pré-validation »), jamais ici. Le job peut donc tourner en double, planter et redémarrer
@@ -133,7 +135,7 @@ SYNTHESE_FICHE = "Fiche Buster"
 # Owner d'un besoin. `Owner` est une relation vers l'annuaire, qu'une automatisation Notion
 # ne sait pas utiliser comme destinataire : le job recopie le compte Notion de l'owner
 # (propriété `Person` de sa fiche annuaire) dans `Owner (compte)`. Dès qu'un owner est
-# choisi par le validateur, le besoin quitte Publication pour Cadrage métier ; tant que
+# choisi par le validateur, le besoin quitte Publication pour Cadrage ; tant que
 # le lien `Suivi` est vide, le job pose `Suivi demandé le`, ce qui déclenche le mail
 # Notion demandant à l'owner de créer et déclarer sa page de suivi (relance à 7 jours).
 PROP_OWNER_COMPTE = "Owner (compte)"
@@ -145,13 +147,65 @@ PROP_SUIVI = "Suivi"
 PROP_SUIVI_DEMANDE = "Suivi demandé le"
 ANNUAIRE_PERSONNE = "Person"
 SUIVI_RELANCE_JOURS = 7
-ETATS_SUIVI_ATTENDU = {"Cadrage métier", "Cadrage technique", "En cours d'implémentation"}
+ETAT_CADRAGE = "Cadrage"
+ETAT_EN_COURS = "En cours d'implémentation"
+ETATS_SUIVI_ATTENDU = {ETAT_CADRAGE, ETAT_EN_COURS}
+# Appel à contributeurs (2026-12-15) : une fois l'owner choisi, un appel sur Discord puis
+# une seule relance, tant que « Besoin de contributeurs » reste à Oui.
+PROP_APPEL_CONTRIBUTEURS = "Appel contributeurs le"
+PROP_RELANCE_CONTRIBUTEURS = "Relance contributeurs le"
+APPEL_RELANCE_JOURS = 21
 # Base « Pages de suivi des besoins », alimentée par le formulaire « Déclarer la page de
 # suivi » : un owner n'a qu'un accès en lecture à la base des besoins, il déclare donc
 # son lien ici et le job le recopie dans la colonne `Suivi` du besoin.
 SUIVI_DECLARATIONS_DB_ID = "8ecc3c43d7354082a87b485b1961c058"  # « Pages de suivi des projets »
 DECLARATION_LIEN = "Lien"
 DECLARATION_RECOPIE = "Recopié"
+
+# Initiatives (2026-12) : un projet déjà lancé ou terminé par un Buster, déclaré via le
+# formulaire « Déclarer une initiative ». Pas de Go / No-go : des automatisations Notion
+# posent Origine = Initiative et l'État (Terminé ou En cours d'implémentation) selon
+# « Avancement déclaré ». Le job n'en rappelle donc jamais la pré-validation, et annonce
+# sur Discord celles qui sont en cours, pour la visibilité et pour attirer des contributeurs.
+PROP_ORIGINE = "Origine"
+ORIGINE_INITIATIVE = "Initiative"
+PROP_AVANCEMENT = "Avancement déclaré"
+
+# Registre prime communautaire (2026-12) : une ligne par contribution, créée à partir de
+# l'envoi d'un Buster dans une base source (VT, coaching…). À la création, Notion recopie
+# la date et l'auteur de l'envoi dans le registre, puis en déduit le semestre. Un Buster
+# peut ensuite modifier son envoi (« Access to submission : Can edit » sur les
+# formulaires), mais Notion ne reporte rien : une date déplacée de juin à septembre
+# resterait comptée en S1. Le job resynchronise donc la date, les auteurs et le semestre
+# tant que la ligne n'est pas tranchée par le comité. Une fois la ligne Validée ou
+# Refusée, ou si un semestre Clôturé est concerné, il ne touche à rien et laisse une note
+# dans « Commentaire comité » : c'est au comité de décider.
+REGISTRE_DB_ID = "429b91c4eed1819ebeb4f0ed6f99d44a"
+SEMESTRES_DB_ID = "dc559465f9f5490890b50fb7e4e43766"
+# Relation du registre → id de la base source. Toutes ces bases nomment « Date » et
+# « Auteur » leurs champs. Projets et Klif n'y sont pas : leurs lignes sont posées par
+# le comité, pas par un formulaire que le Buster peut rouvrir.
+REGISTRE_SOURCES = {
+    "Source · VT": "9ba21440855d4d5ca05c0c5043f304fe",
+    "Source · Coaching": "432b91c4eed18198a4fbe2866a4bcc6f",
+    "Source · Action communautaire": "3663bd331a324aa7b0f3ff7816ca3aaa",
+    "Source · Action commerciale": "4e24866dc0904cc3a2f30d27e1217950",
+    "Source · Présentation": "2a3b91c4eed18084b312ddcc72685517",
+}
+SOURCE_DATE = "Date"
+SOURCE_AUTEUR = "Auteur"
+REG_DATE = "Date"
+REG_AUTEUR = "Auteur"
+REG_FICHE = "Auteur (fiche Annuaire)"
+REG_MANAGER = "Auteur manager"
+REG_SEMESTRE = "Semestre"
+REG_VALIDATION = "Validation comité"
+REG_COMMENTAIRE = "Commentaire comité"
+VALIDATIONS_FIGEES = {"Validée", "Refusée"}
+SEMESTRE_DEBUT = "Début"
+SEMESTRE_STATUT = "Statut"
+SEMESTRE_CLOTURE = "Clôturé"
+ANNUAIRE_MANAGER = "Manager"
 
 DRY_RUN = os.environ.get("DRY_RUN") == "1"
 
@@ -208,6 +262,15 @@ def pages_de_base(token, database_id, payload_base=None):
 def besoins_dans_etat(token, database_id, etat):
     return pages_de_base(
         token, database_id, {"filter": {"property": "État", "select": {"equals": etat}}}
+    )
+
+
+def est_initiative(props):
+    """Vrai pour une initiative : Origine = Initiative, ou Avancement déclaré rempli
+    (seul le formulaire des initiatives le remplit, au cas où l'automatisation qui pose
+    l'Origine n'aurait pas encore tourné)."""
+    return nom_select(props.get(PROP_ORIGINE)) == ORIGINE_INITIATIVE or bool(
+        nom_select(props.get(PROP_AVANCEMENT))
     )
 
 
@@ -468,12 +531,12 @@ def recopier_comptes_contributeurs(token, database_id):
 
 
 def suivre_owners(token, database_id, aujourdhui):
-    """Pour chaque besoin avec un Owner : compte de l'owner, Cadrage métier, demande de suivi.
+    """Pour chaque besoin avec un Owner : compte de l'owner, Cadrage, demande de suivi.
 
     - recopie le compte Notion de l'owner dans `Owner (compte)` (destinataire des mails) ;
-    - un besoin encore en Publication passe en Cadrage métier : c'est le validateur qui
+    - un besoin encore en Publication passe en Cadrage : c'est le validateur qui
       choisit l'owner, et ce choix lance le cadrage ;
-    - en Cadrage métier, Cadrage technique ou En cours d'implémentation, tant que `Suivi`
+    - en Cadrage ou En cours d'implémentation, tant que `Suivi`
       est vide : pose `Suivi demandé le` (au plus tous les SUIVI_RELANCE_JOURS jours), ce
       qui déclenche le mail Notion à l'owner.
     """
@@ -500,10 +563,10 @@ def suivre_owners(token, database_id, aujourdhui):
             print(f"  ! fiche annuaire sans compte Notion (« {ANNUAIRE_PERSONNE} » vide) : {nom}")
 
         if etat == "Publication":
-            ecrire_select(token, page["id"], "État", "Cadrage métier")
-            etat = "Cadrage métier"
+            ecrire_select(token, page["id"], "État", ETAT_CADRAGE)
+            etat = ETAT_CADRAGE
             compteurs["cadrage"] += 1
-            print(f"  → owner choisi, passage en Cadrage métier : {nom}")
+            print(f"  → owner choisi, passage en Cadrage : {nom}")
 
         if etat not in ETATS_SUIVI_ATTENDU or (props.get(PROP_SUIVI) or {}).get("url") or not compte:
             continue
@@ -696,7 +759,7 @@ def messages_rappel_prevalidation(besoins):
         "👉 Chaque projet doit être **examiné avec la personne qui l'a proposé** par le "
         "responsable de sa catégorie (prévenu par e-mail au dépôt), qui renseigne ensuite le champ "
         "**Décision** : `Go` le passe en `Publication` pour lui trouver un owner — ou "
-        "directement en `Cadrage métier` si l'**Owner** est déjà renseigné et « Besoin de "
+        "directement en `Cadrage` si l'**Owner** est déjà renseigné et « Besoin de "
         "contributeurs » à `Non` ; `No-go` le passe en `Rejeté`."
     )
     lignes = []
@@ -738,6 +801,11 @@ def rappeler_prevalidations(token, database_id, webhook_url, aujourdhui):
     dus = []
     for page in besoins_dans_etat(token, database_id, "Pré-validation"):
         props = page["properties"]
+        if est_initiative(props):
+            # Pas de Go / No-go pour une initiative : la rappeler n'aurait pas de sens. Si
+            # elle reste en Pré-validation, c'est une automatisation qui n'a pas tourné :
+            # le récap hebdomadaire la signale.
+            continue
         depuis = date_debut(props.get(PROP_PREVALIDATION_DEPUIS)) or date.fromisoformat(
             page["created_time"][:10]
         )
@@ -865,6 +933,156 @@ def traiter(page, token, webhook_url, aujourdhui, candidatures):
     ecrire_date(token, page["id"], PROP_DERNIERE_RELANCE, aujourdhui)
     print(f"  → relance postée ({age} j sans owner) : {nom}")
     return "relance"
+
+
+def message_annonce_initiative(nom, phrase, categorie, porteur, url, cherche_contributeurs):
+    """L'annonce d'une initiative en cours : elle est déjà lancée, on la fait connaître,
+    et on n'appelle à contribuer que si elle l'a demandé (« Besoin de contributeurs » = Oui)."""
+    lignes = [f"🚀 **Nouvelle initiative en cours — {nom}**"]
+    if phrase:
+        lignes.append(f"> {phrase}")
+    details = " · ".join(x for x in (f"Catégorie : {categorie}" if categorie else "", f"lancée par {porteur}" if porteur else "") if x)
+    if details:
+        lignes.append(f"*{details}*")
+    if cherche_contributeurs:
+        lignes.append(f"Elle cherche des contributeurs : envie d'y participer ? → {url}")
+        lignes.append(PROCEDURE)
+    else:
+        lignes.append(f"Pour info, cette initiative ne cherche pas de contributeur → {url}")
+    return "\n".join(lignes)
+
+
+def annoncer_initiatives(token, database_id, webhook_url):
+    """Annonce une fois chaque initiative en cours. Retourne le nombre d'annonces.
+
+    Même mémoire que les annonces de projets : la case « Annoncé sur Discord ». Pas de
+    relance : une initiative a déjà un porteur. Une initiative déclarée directement
+    Terminée n'est pas annoncée (rien à rejoindre). Pour une initiative, une valeur vide
+    de « Besoin de contributeurs » vaut Non : la question est posée dans le formulaire.
+    """
+    pages = pages_de_base(
+        token,
+        database_id,
+        {
+            "filter": {
+                "and": [
+                    {"property": "État", "select": {"equals": ETAT_EN_COURS}},
+                    {"property": PROP_ORIGINE, "select": {"equals": ORIGINE_INITIATIVE}},
+                    {"property": PROP_ANNONCE, "checkbox": {"equals": False}},
+                ]
+            }
+        },
+    )
+    for page in pages:
+        props = page["properties"]
+        nom = titre_de(props) or "(sans titre)"
+        phrase = texte_riche(props.get(PROP_PHRASE)) or texte_riche(props.get(PROP_PHRASE_AVANT_20261008))
+        message = message_annonce_initiative(
+            nom,
+            phrase,
+            nom_select(props.get("Catégorie")),
+            nom_createur(props.get("Créé par")),
+            page["url"],
+            nom_select(props.get(PROP_CONTRIBUTEURS)) == "Oui",
+        )
+        post_discord(webhook_url, message)
+        cocher(token, page["id"], PROP_ANNONCE)
+        print(f"  → initiative annoncée : {nom}")
+    return len(pages)
+
+
+def cherche_contributeurs_de(props):
+    """« Besoin de contributeurs » lu comme le reste du job : vide vaut Oui pour une
+    proposition, Non pour une initiative (la question est posée dans son formulaire)."""
+    valeur = nom_select(props.get(PROP_CONTRIBUTEURS))
+    if valeur:
+        return valeur == "Oui"
+    return not est_initiative(props)
+
+
+def message_appel_contributeurs(nom, phrase, owner, url):
+    lignes = [f"🙌 **On cherche des contributeurs — {nom}**"]
+    if phrase:
+        lignes.append(f"> {phrase}")
+    if owner:
+        lignes.append(f"*Le projet est lancé, porté par {owner}.*")
+    lignes.append(f"Envie d'y participer ? → {url}")
+    lignes.append(PROCEDURE)
+    return "\n".join(lignes)
+
+
+def message_relance_contributeurs(nom, phrase, owner, url):
+    lignes = [f"⏰ **Toujours besoin de renfort — {nom}**"]
+    if phrase:
+        lignes.append(f"> {phrase}")
+    if owner:
+        lignes.append(f"*{owner} cherche encore des contributeurs.*")
+    lignes.append(f"Un coup de main ? → {url}")
+    lignes.append(PROCEDURE)
+    return "\n".join(lignes)
+
+
+def appeler_contributeurs(token, database_id, webhook_url, aujourdhui):
+    """Appel à contributeurs pour les projets lancés, distinct de la recherche d'owner.
+
+    Un projet en Cadrage ou En cours d'implémentation, avec « Besoin de contributeurs »
+    à Oui, reçoit un appel sur Discord, puis une seule relance APPEL_RELANCE_JOURS jours
+    plus tard si le champ est toujours à Oui. Passer le champ à Non arrête tout. Les deux
+    dates servent de mémoire, comme « Annoncé sur Discord » pour les annonces.
+
+    Une proposition doit avoir un owner (c'est lui qui choisit ses contributeurs). Une
+    initiative a déjà été annoncée avec son appel s'il y avait lieu (annoncer_initiatives) :
+    on note juste la date, sans poster, pour que la relance parte à la bonne échéance.
+    Retourne {"appel": n, "relance": n}.
+    """
+    pages = pages_de_base(
+        token,
+        database_id,
+        {
+            "filter": {
+                "or": [
+                    {"property": "État", "select": {"equals": etat}}
+                    for etat in sorted(ETATS_SUIVI_ATTENDU)
+                ]
+            }
+        },
+    )
+    compteurs = {"appel": 0, "relance": 0}
+    for page in pages:
+        props = page["properties"]
+        if not cherche_contributeurs_de(props):
+            continue
+        initiative = est_initiative(props)
+        if not initiative and not a_une_relation(props.get(PROP_OWNER)):
+            continue
+        nom = titre_de(props) or "(sans titre)"
+        phrase = texte_riche(props.get(PROP_PHRASE)) or texte_riche(props.get(PROP_PHRASE_AVANT_20261008))
+        owner = noms_personnes(props.get(PROP_OWNER_COMPTE)) or (
+            nom_createur(props.get("Créé par")) if initiative else ""
+        )
+        appel_le = date_debut(props.get(PROP_APPEL_CONTRIBUTEURS))
+
+        if appel_le is None:
+            if initiative:
+                if coche(props.get(PROP_ANNONCE)):
+                    ecrire_date(token, page["id"], PROP_APPEL_CONTRIBUTEURS, aujourdhui)
+                    print(f"  · {nom} : initiative déjà annoncée avec son appel, date notée")
+                continue
+            post_discord(webhook_url, message_appel_contributeurs(nom, phrase, owner, page["url"]))
+            ecrire_date(token, page["id"], PROP_APPEL_CONTRIBUTEURS, aujourdhui)
+            compteurs["appel"] += 1
+            print(f"  → appel à contributeurs posté : {nom}")
+            continue
+
+        if date_debut(props.get(PROP_RELANCE_CONTRIBUTEURS)) is not None:
+            continue
+        if (aujourdhui - appel_le).days < APPEL_RELANCE_JOURS:
+            continue
+        post_discord(webhook_url, message_relance_contributeurs(nom, phrase, owner, page["url"]))
+        ecrire_date(token, page["id"], PROP_RELANCE_CONTRIBUTEURS, aujourdhui)
+        compteurs["relance"] += 1
+        print(f"  → relance de l'appel à contributeurs postée : {nom}")
+    return compteurs
 
 
 # Récap hebdomadaire (2026-10-12) : au premier passage de chaque semaine, le job écrit une
@@ -1017,7 +1235,9 @@ def analyser_projets(token, database_id, candidatures_db, aujourdhui):
         if cree_le(page) >= depuis:
             r["nouveau"].append((libelle, f"proposé par {nom_createur(props.get('Créé par'))}, {etat}", url))
 
-        if etat == "Pré-validation":
+        if etat == "Pré-validation" and est_initiative(props):
+            r["critique"].append((libelle, "initiative restée en Pré-validation : l'automatisation « Avancement déclaré » n'a pas réglé l'État", url))
+        elif etat == "Pré-validation":
             entree = date_debut(props.get(PROP_PREVALIDATION_DEPUIS)) or cree_le(page)
             age = (aujourdhui - entree).days
             if nom_select(props.get("Décision")) == "No-go" and not texte_riche(props.get(PROP_MOTIF_REJET)):
@@ -1146,6 +1366,165 @@ def ecrire_recap_hebdo(token, database_id, candidatures_db, destaff_db, aujourdh
     return True
 
 
+def personnes(prop):
+    """[(id, nom)] d'une propriété personne, dans l'ordre."""
+    return [(p["id"], p.get("name") or p["id"][:8]) for p in (prop or {}).get("people") or []]
+
+
+def date_brute(prop):
+    """Le `start` d'une propriété date, tel quel (date ou date-heure), ou None."""
+    valeur = (prop or {}).get("date")
+    return valeur.get("start") if valeur else None
+
+
+def semestres_par_debut(token):
+    """[(début, id, titre, statut)] triés par début : un semestre court jusqu'au suivant."""
+    semestres = []
+    for page in pages_de_base(token, SEMESTRES_DB_ID):
+        props = page["properties"]
+        debut = date_debut(props.get(SEMESTRE_DEBUT))
+        if debut:
+            semestres.append((debut, page["id"], titre_de(props), nom_select(props.get(SEMESTRE_STATUT))))
+    return sorted(semestres)
+
+
+def semestre_de(jour, semestres):
+    """Le semestre (id, titre, statut) qui contient `jour`, ou None."""
+    trouve = None
+    for debut, page_id, titre, statut in semestres:
+        if debut <= jour:
+            trouve = (page_id, titre, statut)
+    return trouve
+
+
+def index_annuaire(token):
+    """({id de compte Notion: id de fiche}, {ids des comptes managers d'au moins un Buster})."""
+    fiches, managers = {}, set()
+    for page in pages_de_base(token, ANNUAIRE_DB_ID):
+        props = page["properties"]
+        for compte, _ in personnes(props.get(ANNUAIRE_PERSONNE)):
+            fiches.setdefault(compte, page["id"])
+        for compte, _ in personnes(props.get(ANNUAIRE_MANAGER)):
+            managers.add(compte)
+    return fiches, managers
+
+
+def ecarts_registre(ligne, source, semestres):
+    """Ce qui diffère entre une ligne du registre et son envoi.
+
+    Retourne (proprietes_a_ecrire, constats) : `constats` décrit chaque écart en clair,
+    pour le log et pour la note au comité. Un champ vidé dans la source n'est jamais
+    recopié : on ne fait pas disparaître une date ou un auteur du registre.
+    """
+    a_ecrire, constats = {}, []
+
+    date_src = date_brute(source.get(SOURCE_DATE))
+    date_reg = date_brute(ligne.get(REG_DATE))
+    if date_src and (date_reg or "")[:10] != date_src[:10]:
+        a_ecrire[REG_DATE] = {"date": {"start": date_src}}
+        constats.append(f"date {(date_reg or 'vide')[:10]} → {date_src[:10]}")
+        nouveau = semestre_de(date.fromisoformat(date_src[:10]), semestres)
+        actuels = [r["id"] for r in (ligne.get(REG_SEMESTRE) or {}).get("relation") or []]
+        if nouveau and [sans_tirets(i) for i in actuels] != [sans_tirets(nouveau[0])]:
+            a_ecrire[REG_SEMESTRE] = {"relation": [{"id": nouveau[0]}]}
+            constats.append(f"semestre → {nouveau[1]}")
+
+    auteurs_src = personnes(source.get(SOURCE_AUTEUR))
+    auteurs_reg = personnes(ligne.get(REG_AUTEUR))
+    if auteurs_src and {a for a, _ in auteurs_src} != {a for a, _ in auteurs_reg}:
+        a_ecrire[REG_AUTEUR] = {"people": [{"id": a} for a, _ in auteurs_src]}
+        avant = ", ".join(n for _, n in auteurs_reg) or "aucun"
+        apres = ", ".join(n for _, n in auteurs_src)
+        constats.append(f"auteurs {avant} → {apres}")
+
+    return a_ecrire, constats
+
+
+def semestres_touches(ligne, a_ecrire, semestres):
+    """Statuts des semestres concernés : l'actuel de la ligne et celui où elle irait."""
+    ids = [sans_tirets(r["id"]) for r in (ligne.get(REG_SEMESTRE) or {}).get("relation") or []]
+    ids += [sans_tirets(r["id"]) for r in (a_ecrire.get(REG_SEMESTRE) or {}).get("relation") or []]
+    return {statut for _, page_id, _, statut in semestres if sans_tirets(page_id) in ids}
+
+
+def noter_au_comite(token, page_id, ligne, note):
+    """Ajoute `note` à la fin du Commentaire comité, sans toucher au texte déjà là.
+
+    Rien n'est écrit si la même note y figure déjà : le job repasse toutes les deux
+    heures, il ne doit pas la répéter.
+    """
+    existant = (ligne.get(REG_COMMENTAIRE) or {}).get("rich_text") or []
+    if note in "".join(t.get("plain_text", "") for t in existant):
+        return False
+    separateur = "\n" if existant else ""
+    texte = existant + [{"type": "text", "text": {"content": f"{separateur}{note}"}}]
+    ecrire_proprietes(token, page_id, {REG_COMMENTAIRE: {"rich_text": texte}}, f"note au comité : {note}")
+    return True
+
+
+def synchroniser_registre(token):
+    """Reporte dans le registre les modifications faites par les Busters sur leurs envois."""
+    compteurs = {"synchronisée": 0, "signalée": 0}
+    semestres = semestres_par_debut(token)
+    fiches, managers = index_annuaire(token)
+
+    envois = {}
+    for relation, base in REGISTRE_SOURCES.items():
+        try:
+            envois[relation] = {sans_tirets(p["id"]): p for p in pages_de_base(token, base)}
+        except RuntimeError as erreur:
+            # Sans la base, impossible de distinguer un envoi supprimé d'un envoi
+            # inaccessible : on laisse ces lignes de côté plutôt que d'alerter à tort.
+            print(f"  ! {relation} illisible, ses lignes ne sont pas synchronisées : {erreur}")
+
+    for page in pages_de_base(token, REGISTRE_DB_ID):
+        ligne = page["properties"]
+        nom = titre_de(ligne)
+        liens = [
+            (relation, r["id"])
+            for relation in REGISTRE_SOURCES
+            for r in (ligne.get(relation) or {}).get("relation") or []
+        ]
+        if len(liens) != 1 or liens[0][0] not in envois:
+            continue  # pas de source (reprise Excel, projet, Klif), ou plusieurs : à la main
+        relation, source_id = liens[0]
+        validation = nom_select(ligne.get(REG_VALIDATION))
+        envoi = envois[relation].get(sans_tirets(source_id))
+
+        if envoi is None:
+            if validation != "Refusée" and noter_au_comite(
+                token, page["id"], ligne, "⚠️ Envoi source supprimé par son auteur."
+            ):
+                compteurs["signalée"] += 1
+                print(f"  ⚠ envoi source supprimé : {nom}")
+            continue
+
+        a_ecrire, constats = ecarts_registre(ligne, envoi["properties"], semestres)
+        if not a_ecrire:
+            continue
+
+        if validation in VALIDATIONS_FIGEES or SEMESTRE_CLOTURE in semestres_touches(ligne, a_ecrire, semestres):
+            raison = f"ligne {validation}" if validation in VALIDATIONS_FIGEES else "semestre clôturé"
+            note = f"⚠️ Envoi modifié après coup ({raison}), non reporté : " + " ; ".join(constats) + "."
+            if noter_au_comite(token, page["id"], ligne, note):
+                compteurs["signalée"] += 1
+                print(f"  ⚠ {nom} : {' ; '.join(constats)} ({raison})")
+            continue
+
+        if REG_AUTEUR in a_ecrire:
+            comptes = [p["id"] for p in a_ecrire[REG_AUTEUR]["people"]]
+            liees = [fiches[c] for c in comptes if c in fiches]
+            a_ecrire[REG_FICHE] = {"relation": [{"id": f} for f in dict.fromkeys(liees)]}
+            a_ecrire[REG_MANAGER] = {"checkbox": any(c in managers for c in comptes)}
+            for compte in comptes:
+                if compte not in fiches:
+                    print(f"  ! pas de fiche annuaire pour un auteur de : {nom}")
+        ecrire_proprietes(token, page["id"], a_ecrire, " et ".join(f"« {k} »" for k in a_ecrire))
+        compteurs["synchronisée"] += 1
+        print(f"  → {nom} : {' ; '.join(constats)}")
+    return compteurs
+
+
 def main():
     token = env("NOTION_TOKEN")
     database_id = env("NOTION_DATABASE_ID")
@@ -1182,7 +1561,7 @@ def main():
     else:
         print("  ! NOTION_SUIVI_BESOINS_DB_ID absent : liens déclarés par les owners non recopiés.")
     o = suivre_owners(token, database_id, aujourdhui)
-    print(f"  {o['compte']} compte(s) d'owner renseigné(s), {o['cadrage']} passage(s) en Cadrage métier, {o['demande']} demande(s) de page de suivi")
+    print(f"  {o['compte']} compte(s) d'owner renseigné(s), {o['cadrage']} passage(s) en Cadrage, {o['demande']} demande(s) de page de suivi")
     print(f"  {recopier_comptes_contributeurs(token, database_id)} projet(s) aux comptes de contributeurs mis à jour\n")
 
     pages = besoins_dans_etat(token, database_id, "Publication")
@@ -1196,6 +1575,16 @@ def main():
             annonces += 1
         elif resultat == "relance":
             relances += 1
+
+    print("\nInitiatives en cours")
+    initiatives = annoncer_initiatives(token, database_id, webhook_url)
+    print(f"  {initiatives} initiative(s) annoncée(s)")
+
+    # Après les initiatives : une initiative annoncée à l'instant reçoit sa date d'appel
+    # dès ce passage.
+    print("\nAppels à contributeurs")
+    ap = appeler_contributeurs(token, database_id, webhook_url, aujourdhui)
+    print(f"  {ap['appel']} appel(s), {ap['relance']} relance(s)")
 
     if webhook_prevalidation:
         rappels = rappeler_prevalidations(token, database_id, webhook_prevalidation, aujourdhui)
@@ -1216,10 +1605,19 @@ def main():
     else:
         print("! NOTION_DESTAFF_DB_ID absent : demandes de destaff non traitées.")
 
+    print("\nRegistre prime : report des envois modifiés")
+    try:
+        r = synchroniser_registre(token)
+        print(f"  {r['synchronisée']} ligne(s) resynchronisée(s), {r['signalée']} signalée(s) au comité")
+    except RuntimeError as erreur:
+        # Un échec ici (base non partagée avec l'intégration…) ne doit pas priver
+        # les Busters du récap hebdo qui suit.
+        print(f"  ! synchronisation du registre impossible : {erreur}")
+
     print("\nRécap hebdomadaire")
     ecrire_recap_hebdo(token, database_id, candidatures_db, destaff_db, aujourdhui)
 
-    print(f"\nTerminé : {annonces} annonce(s), {relances} relance(s), {rappels} rappel(s) de pré-validation.")
+    print(f"\nTerminé : {annonces} annonce(s), {initiatives} initiative(s) annoncée(s), {relances} relance(s), {ap['appel']} appel(s) et {ap['relance']} relance(s) à contributeurs, {rappels} rappel(s) de pré-validation.")
 
 
 if __name__ == "__main__":
