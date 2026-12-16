@@ -244,6 +244,7 @@ coachings, actions communautaires, actions commerciales, présentations ; champs
 | date ou auteurs changés, ligne `À valider` ou `Reportée`, semestre ouvert | recopie `Date`, `Semestre` (déduit de `Début` dans Semestres), `Auteur`, `Auteur (fiche Annuaire)` et `Auteur manager` |
 | même chose sur une ligne `Validée` ou `Refusée`, ou un semestre `Clôturé` concerné | ne modifie rien ; ajoute une note à la fin de `Commentaire comité` (« ⚠️ Envoi modifié après coup… ») |
 | envoi supprimé | note « ⚠️ Envoi source supprimé » (sauf ligne `Refusée`) |
+| contribution éclatée en une ligne par personne (reprise du 2026-12-01 : plusieurs lignes pour un même envoi) | la date est suivie, pas les auteurs : les recopier compterait plusieurs fois les mêmes personnes. Un co-auteur ajouté ensuite se traite à la main |
 | champ vidé dans l'envoi | ignoré : on ne vide jamais le registre |
 | ligne sans source (reprise Excel), projet, Klif, ou plusieurs sources | ignorée |
 
