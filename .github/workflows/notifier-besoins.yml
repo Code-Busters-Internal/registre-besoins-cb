@@ -54,10 +54,11 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
 
   # Annonces, relances, rappels, destaff et récap. Tourne même si la maintenance
-  # a échoué ou n'a pas été lancée : les Busters ne doivent pas en être privés.
+  # a échoué ou n'a pas été lancée (mais pas après une annulation manuelle) : les
+  # Busters ne doivent pas être privés de leurs annonces ni du récap.
   notifier:
     needs: maintenance
-    if: always() && inputs.partie != 'maintenance'
+    if: ${{ !cancelled() && inputs.partie != 'maintenance' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
