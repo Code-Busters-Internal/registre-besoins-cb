@@ -351,14 +351,19 @@ def completer_fiches(token, lignes, fiches, managers):
 
 
 def manage_par_auteur(auteurs, coaches, managers_de):
-    """« Oui » si un Buster coaché a l'un des auteurs pour manager, « Non » sinon.
+    """« Oui » si tous les Busters coachés ont l'un des auteurs pour manager, « Non »
+    si aucun ne l'a.
 
     « À vérifier » quand l'annuaire ne permet pas de conclure : Buster coaché non
-    renseigné, ou sans fiche.
+    renseigné ou sans fiche, ou coachés managés en partie seulement par un auteur
+    (atelier ouvert à son équipe et à d'autres) : c'est au comité de trancher.
     """
     if not coaches or any(c not in managers_de for c in coaches):
         return MANAGE_A_VERIFIER
-    return "Oui" if any(managers_de[c] & set(auteurs) for c in coaches) else "Non"
+    manages = [bool(managers_de[c] & set(auteurs)) for c in coaches]
+    if all(manages):
+        return "Oui"
+    return "Non" if not any(manages) else MANAGE_A_VERIFIER
 
 
 def completer_manage(token, lignes, coachings, managers_de):
