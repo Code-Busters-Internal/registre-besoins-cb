@@ -201,6 +201,12 @@ REG_MANAGER = "Auteur manager"
 REG_SEMESTRE = "Semestre"
 REG_VALIDATION = "Validation comité"
 REG_COMMENTAIRE = "Commentaire comité"
+# Un coaching d'un Buster de sa propre équipe ne compte pas. Le job le déduit de
+# l'annuaire (colonne Manager de la fiche du Buster coaché) tant que le comité n'a
+# rien choisi ; il ne remplace jamais une valeur déjà posée.
+REG_MANAGE = "Managé par l'auteur ?"
+REG_SOURCE_COACHING = "Source · Coaching"
+COACHING_COACHE = "Buster coaché"
 VALIDATIONS_FIGEES = {"Validée", "Refusée"}
 SEMESTRE_DEBUT = "Début"
 SEMESTRE_STATUT = "Statut"
@@ -1398,15 +1404,20 @@ def semestre_de(jour, semestres):
 
 
 def index_annuaire(token):
-    """({id de compte Notion: id de fiche}, {ids des comptes managers d'au moins un Buster})."""
-    fiches, managers = {}, set()
+    """Ce que le registre doit savoir de l'annuaire.
+
+    Retourne ({compte: id de fiche}, {comptes managers d'au moins un Buster},
+    {compte d'un Buster: comptes de ses managers}).
+    """
+    fiches, managers, managers_de = {}, set(), {}
     for page in pages_de_base(token, ANNUAIRE_DB_ID):
         props = page["properties"]
+        ses_managers = {compte for compte, _ in personnes(props.get(ANNUAIRE_MANAGER))}
         for compte, _ in personnes(props.get(ANNUAIRE_PERSONNE)):
             fiches.setdefault(compte, page["id"])
-        for compte, _ in personnes(props.get(ANNUAIRE_MANAGER)):
-            managers.add(compte)
-    return fiches, managers
+            managers_de.setdefault(compte, set()).update(ses_managers)
+        managers |= ses_managers
+    return fiches, managers, managers_de
 
 
 def ecarts_registre(ligne, source, semestres, comparer_auteurs=True):
@@ -1493,11 +1504,45 @@ def completer_fiches(token, lignes, fiches, managers):
     return completees
 
 
+def manage_par_auteur(auteurs, coaches, managers_de):
+    """« Oui » si un Buster coaché a l'un des auteurs pour manager, « Non » sinon.
+
+    « À vérifier » quand l'annuaire ne permet pas de conclure : Buster coaché non
+    renseigné, ou sans fiche.
+    """
+    if not coaches or any(c not in managers_de for c in coaches):
+        return "À vérifier"
+    return "Oui" if any(managers_de[c] & set(auteurs) for c in coaches) else "Non"
+
+
+def completer_manage(token, lignes, coachings, managers_de):
+    """Remplit « Managé par l'auteur ? » sur les coachings ouverts où il est vide. Retourne leur nombre."""
+    completees = 0
+    for page, liens in lignes:
+        ligne = page["properties"]
+        sources = [s for relation, s in liens if relation == REG_SOURCE_COACHING]
+        if len(liens) != 1 or not sources or nom_select(ligne.get(REG_MANAGE)):
+            continue
+        if nom_select(ligne.get(REG_VALIDATION)) in VALIDATIONS_FIGEES:
+            continue
+        envoi = coachings.get(sources[0])
+        auteurs = [c for c, _ in personnes(ligne.get(REG_AUTEUR))]
+        if envoi is None or not auteurs:
+            continue
+        coaches = [c for c, _ in personnes(envoi["properties"].get(COACHING_COACHE))]
+        valeur = manage_par_auteur(auteurs, coaches, managers_de)
+        ecrire_proprietes(token, page["id"], {REG_MANAGE: {"select": {"name": valeur}}},
+                          f"« {REG_MANAGE} » = {valeur}")
+        completees += 1
+        print(f"  → managé par l'auteur : {valeur} : {titre_de(ligne)}")
+    return completees
+
+
 def synchroniser_registre(token):
     """Reporte dans le registre les modifications faites par les Busters sur leurs envois."""
-    compteurs = {"synchronisée": 0, "signalée": 0, "reliée": 0}
+    compteurs = {"synchronisée": 0, "signalée": 0, "reliée": 0, "managé": 0}
     semestres = semestres_par_debut(token)
-    fiches, managers = index_annuaire(token)
+    fiches, managers, managers_de = index_annuaire(token)
 
     envois = {}
     for relation, base in REGISTRE_SOURCES.items():
@@ -1525,6 +1570,8 @@ def synchroniser_registre(token):
             nb_lignes[lien] = nb_lignes.get(lien, 0) + 1
 
     compteurs["reliée"] = completer_fiches(token, lignes, fiches, managers)
+    if REG_SOURCE_COACHING in envois:
+        compteurs["managé"] = completer_manage(token, lignes, envois[REG_SOURCE_COACHING], managers_de)
 
     for page, liens in lignes:
         ligne = page["properties"]
@@ -1655,7 +1702,7 @@ def main():
     try:
         r = synchroniser_registre(token)
         print(f"  {r['synchronisée']} ligne(s) resynchronisée(s), {r['signalée']} signalée(s) au comité, "
-              f"{r['reliée']} reliée(s) à l'annuaire")
+              f"{r['reliée']} reliée(s) à l'annuaire, {r['managé']} coaching(s) renseigné(s) en « managé par l'auteur »")
     except RuntimeError as erreur:
         # Un échec ici (base non partagée avec l'intégration…) ne doit pas priver
         # les Busters du récap hebdo qui suit.
