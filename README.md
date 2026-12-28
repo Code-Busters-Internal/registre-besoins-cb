@@ -309,13 +309,13 @@ répond 404 sur une base qui existe pourtant.
 
 ## Tester sans rien poster
 
-Onglet Actions → *Notifier les besoins internes* → **Run workflow**. L'entrée `dry_run`
+Onglet Actions → *Contribuer à CB : maintenance et notifications* (fichier `notifier-besoins.yml`, nommé « Notifier les besoins internes » jusqu'au 2026-12-28) → **Run workflow**. L'entrée `dry_run`
 est cochée par défaut : le job affiche les messages qu'il enverrait, sans rien poster sur
 Discord ni écrire dans Notion. Décoche-la pour un vrai envoi. L'entrée `partie` lance
 `tout` (par défaut), la `maintenance` seule ou le `notifier` seul.
 
 ```sh
-gh workflow run "Notifier les besoins internes" -f dry_run=true -f partie=maintenance
+gh workflow run notifier-besoins.yml -f dry_run=true -f partie=maintenance
 ```
 
 ## Lancer en local
