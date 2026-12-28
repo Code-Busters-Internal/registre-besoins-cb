@@ -203,8 +203,10 @@ REG_VALIDATION = "Validation comité"
 REG_COMMENTAIRE = "Commentaire comité"
 # Un coaching d'un Buster de sa propre équipe ne compte pas. Le job le déduit de
 # l'annuaire (colonne Manager de la fiche du Buster coaché) tant que le comité n'a
-# rien choisi ; il ne remplace jamais une valeur déjà posée.
+# pas tranché : champ vide ou « À vérifier », valeur que l'automatisation Notion pose
+# à la création de la ligne. Il ne remplace jamais un Oui ou un Non.
 REG_MANAGE = "Managé par l'auteur ?"
+MANAGE_A_VERIFIER = "À vérifier"
 REG_SOURCE_COACHING = "Source · Coaching"
 COACHING_COACHE = "Buster coaché"
 VALIDATIONS_FIGEES = {"Validée", "Refusée"}
@@ -1511,17 +1513,18 @@ def manage_par_auteur(auteurs, coaches, managers_de):
     renseigné, ou sans fiche.
     """
     if not coaches or any(c not in managers_de for c in coaches):
-        return "À vérifier"
+        return MANAGE_A_VERIFIER
     return "Oui" if any(managers_de[c] & set(auteurs) for c in coaches) else "Non"
 
 
 def completer_manage(token, lignes, coachings, managers_de):
-    """Remplit « Managé par l'auteur ? » sur les coachings ouverts où il est vide. Retourne leur nombre."""
+    """Remplit « Managé par l'auteur ? » sur les coachings ouverts pas encore tranchés. Retourne leur nombre."""
     completees = 0
     for page, liens in lignes:
         ligne = page["properties"]
         sources = [s for relation, s in liens if relation == REG_SOURCE_COACHING]
-        if len(liens) != 1 or not sources or nom_select(ligne.get(REG_MANAGE)):
+        actuel = nom_select(ligne.get(REG_MANAGE))
+        if len(liens) != 1 or not sources or actuel not in (None, "", MANAGE_A_VERIFIER):
             continue
         if nom_select(ligne.get(REG_VALIDATION)) in VALIDATIONS_FIGEES:
             continue
@@ -1531,6 +1534,8 @@ def completer_manage(token, lignes, coachings, managers_de):
             continue
         coaches = [c for c, _ in personnes(envoi["properties"].get(COACHING_COACHE))]
         valeur = manage_par_auteur(auteurs, coaches, managers_de)
+        if valeur == actuel:
+            continue  # déjà « À vérifier » et toujours impossible à conclure
         ecrire_proprietes(token, page["id"], {REG_MANAGE: {"select": {"name": valeur}}},
                           f"« {REG_MANAGE} » = {valeur}")
         completees += 1
