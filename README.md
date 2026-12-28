@@ -17,6 +17,21 @@ seulement, à des heures irrégulières, que le cron soit à 2 h, 1 h ou 15 min 
 idempotent, ça ne fait que retarder un envoi. Pour forcer un passage : Actions →
 *Run workflow*, `dry_run` décoché.
 
+## Trois fichiers, deux jobs (2026-12-28)
+
+Le workflow lance deux jobs, l'un après l'autre :
+
+| Fichier | Rôle |
+|---|---|
+| `maintenance.py` | recopies et liens sans aucun message : registre prime (dates, auteurs, semestre, fiche annuaire, « Auteur manager », « Managé par l'auteur ? »), comptes Notion des contributeurs, liens de suivi déclarés par les owners, fiches annuaire et synthèses des demandes de destaff |
+| `notifier.py` | tout ce qui prévient quelqu'un : annonces et relances Discord, initiatives, appels à contributeurs, rappels de pré-validation, No-go, passage en Cadrage et demande de page de suivi, statuts des destaffs (qui déclenchent les mails Notion), récap hebdomadaire |
+| `notion.py` | l'accès à l'API Notion et les fonctions de lecture et d'écriture communes aux deux |
+
+La maintenance passe en premier : le passage en Cadrage et la demande de page de suivi
+s'appuient sur les liens qu'elle recopie, et le récap sur les fiches destaff qu'elle relie.
+Le notifier tourne même si la maintenance échoue : un registre illisible ne doit pas
+priver les Busters de leurs annonces ni du récap.
+
 ## Pourquoi un job planifié plutôt qu'un webhook Notion
 
 Notion sait envoyer un webhook, mais son corps n'est **pas** façonnable : il émet son
@@ -223,7 +238,7 @@ Le récap est organisé par page (Destaff et intercontrat, puis Contribuer à CB
   - candidature « Intéressé » sans réponse depuis 7 j.
 - **🆕 Nouveau cette semaine** : les demandes, les projets et les candidatures créés ces 7 derniers jours.
 
-Les seuils sont des constantes en tête de la section « récap » de `notify.py`.
+Les seuils sont des constantes en tête de la section « récap » de `notifier.py`.
 Le déclencheur « Ajout de page » de Notion ne réagit pas aux pages créées par l'API (2026-10-12), d'où la date.
 Le récap est découpé en deux parties, une par page : Destaff et intercontrat, puis Contribuer à CB.
 
@@ -296,7 +311,12 @@ répond 404 sur une base qui existe pourtant.
 
 Onglet Actions → *Notifier les besoins internes* → **Run workflow**. L'entrée `dry_run`
 est cochée par défaut : le job affiche les messages qu'il enverrait, sans rien poster sur
-Discord ni écrire dans Notion. Décoche-la pour un vrai envoi.
+Discord ni écrire dans Notion. Décoche-la pour un vrai envoi. L'entrée `partie` lance
+`tout` (par défaut), la `maintenance` seule ou le `notifier` seul.
+
+```sh
+gh workflow run "Notifier les besoins internes" -f dry_run=true -f partie=maintenance
+```
 
 ## Lancer en local
 
@@ -304,7 +324,9 @@ Discord ni écrire dans Notion. Décoche-la pour un vrai envoi.
 export NOTION_TOKEN=secret_…
 export NOTION_DATABASE_ID=…
 export DISCORD_WEBHOOK_ANNONCES_URL=https://discord.com/api/webhooks/…
-DRY_RUN=1 python notify.py
+DRY_RUN=1 python maintenance.py
+DRY_RUN=1 python notifier.py
 ```
 
-Python 3.12, aucune dépendance : stdlib uniquement.
+Python 3.12, aucune dépendance : stdlib uniquement. Lance les scripts depuis la racine
+du repo, ou par leur chemin : ils importent `notion.py`, posé à côté d'eux.

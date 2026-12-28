@@ -37,7 +37,7 @@ Les `__PLACEHOLDERS__` se remplacent par du JSON avant le lancement, par exemple
 
 **Titre d'un formulaire**
 - Renommer la question du titre renomme la colonne titre de la base elle-même.
-- Le code doit donc lire la colonne titre par son type, pas par son nom (`titre_de` dans `notify.py`).
+- Le code doit donc lire la colonne titre par son type, pas par son nom (`titre_de` dans `notion.py`).
 
 **Mails d'automatisation**
 - L'éditeur ignore une sélection posée par script tant qu'on n'a pas cliqué pour de vrai sur un caractère visible du même champ. Sans ce clic, le texte tapé atterrit à la fin du champ.

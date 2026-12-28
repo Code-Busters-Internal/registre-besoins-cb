@@ -12,9 +12,17 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Ne rien poster, seulement afficher ce qui serait envoyé"
+        description: "Ne rien poster ni écrire, seulement afficher ce qui serait fait"
         type: boolean
         default: true
+      partie:
+        description: "Partie à lancer"
+        type: choice
+        options:
+          - tout
+          - maintenance
+          - notifier
+        default: tout
 
 # Deux exécutions simultanées pourraient annoncer deux fois le même besoin :
 # on sérialise, sans annuler celle qui tourne déjà.
@@ -23,7 +31,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  notifier:
+  # Recopies et liens sans message (registre prime, comptes, liens de suivi, fiches
+  # destaff). Passe en premier : le notifier s'appuie sur les liens de suivi recopiés.
+  maintenance:
+    if: inputs.partie != 'notifier'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -32,15 +43,37 @@ jobs:
         with:
           python-version: "3.12"
 
-      # Aucune dépendance à installer : le script n'utilise que la stdlib.
+      # Aucune dépendance à installer : les scripts n'utilisent que la stdlib.
+      - name: Registre prime, comptes et liens
+        run: python maintenance.py
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          NOTION_DATABASE_ID: ${{ secrets.NOTION_DATABASE_ID }}
+          NOTION_DESTAFF_DB_ID: ${{ secrets.NOTION_DESTAFF_DB_ID }}
+          NOTION_SUIVI_BESOINS_DB_ID: ${{ secrets.NOTION_SUIVI_BESOINS_DB_ID }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+
+  # Annonces, relances, rappels, destaff et récap. Tourne même si la maintenance
+  # a échoué ou n'a pas été lancée (mais pas après une annulation manuelle) : les
+  # Busters ne doivent pas être privés de leurs annonces ni du récap.
+  notifier:
+    needs: maintenance
+    if: ${{ !cancelled() && inputs.partie != 'maintenance' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
       - name: Annonces, relances et rappels de pré-validation
-        run: python notify.py
+        run: python notifier.py
         env:
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
           NOTION_DATABASE_ID: ${{ secrets.NOTION_DATABASE_ID }}
           NOTION_CANDIDATURES_DB_ID: ${{ secrets.NOTION_CANDIDATURES_DB_ID }}
           NOTION_DESTAFF_DB_ID: ${{ secrets.NOTION_DESTAFF_DB_ID }}
-          NOTION_SUIVI_BESOINS_DB_ID: ${{ secrets.NOTION_SUIVI_BESOINS_DB_ID }}
           DISCORD_WEBHOOK_PREVALIDATION_URL: ${{ secrets.DISCORD_WEBHOOK_PREVALIDATION_URL }}
           DISCORD_WEBHOOK_ANNONCES_URL: ${{ secrets.DISCORD_WEBHOOK_ANNONCES_URL }}
           DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}

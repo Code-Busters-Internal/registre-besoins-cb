@@ -16,6 +16,10 @@ relance Discord » et « Dernier rappel pré-validation »), jamais ici. Le job 
 sans jamais poster deux fois la même chose — et l'état reste lisible à l'œil dans
 la base.
 
+Les recopies et liens sans message (registre prime, comptes des contributeurs, liens de
+suivi, fiches des demandes de destaff) sont faits par maintenance.py, qui tourne juste
+avant dans le même workflow.
+
 Variables d'environnement :
   NOTION_TOKEN                token d'une intégration interne Notion
   NOTION_DATABASE_ID          id de « Base des besoins internes »
@@ -39,10 +43,33 @@ import urllib.error
 import urllib.request
 from datetime import date
 
-# L'API Notion versionne par date. 2022-06-28 expose /databases/{id}/query, stable
-# et largement documenté ; les versions 2025+ passent par /data_sources/{id}/query.
-NOTION_VERSION = "2022-06-28"
-NOTION_API = "https://api.notion.com/v1"
+from notion import (
+    ANNUAIRE_PERSONNE,
+    ConfigError,
+    DRY_RUN,
+    PROP_SUIVI,
+    SYNTHESE_DB_ID,
+    a_une_relation,
+    coche,
+    cocher,
+    compte_owner,
+    date_debut,
+    ecrire_date,
+    ecrire_proprietes,
+    ecrire_select,
+    env,
+    nom_select,
+    noms_personnes,
+    notion_request,
+    pages_de_base,
+    relation_projet,
+    sans_tirets,
+    texte_riche,
+    titre_de,
+    titre_page,
+    valeur_nombre,
+)
+
 
 # Exigé par Discord (voir post_discord). Un agent générique se fait rejeter par Cloudflare.
 USER_AGENT = "RegistreBesoinsCB/1.0 (+https://github.com/Code-Busters-Internal/registre-besoins-cb)"
@@ -77,9 +104,6 @@ PROCEDURE = (
 # retiré une fois le renommage confirmé en prod.
 PROP_PHRASE = "Le projet en une phrase"
 PROP_PHRASE_AVANT_20261008 = "Le besoin en une phrase"
-# Même migration pour la relation des candidatures et des déclarations de suivi.
-RELATION_PROJET = "Projet"
-RELATION_PROJET_AVANT_20261008 = "Besoin"
 
 # Ajouté le 2026-09-08 : tout besoin publié ne cherche pas forcément des contributeurs.
 # On ne se tait QUE sur un « Non » explicite — une valeur vide garde le comportement
@@ -120,17 +144,6 @@ DESTAFF_SITUATION = "Situation"
 # Buster le mail « Tracker mon avancement » avec ses dates.
 SUIVI_INTERCONTRAT_JOURS = 3
 DESTAFF_PERIODE_SUIVI = "Période de suivi"
-# Le grade du Buster, et donc son quota annuel de destaff, vit dans sa fiche annuaire.
-# Notion ne sait pas relier une page à la fiche de son créateur : le job retrouve la
-# fiche dont `Person` est le créateur de la demande et la pose dans `Fiche Buster`.
-DESTAFF_FICHE = "Fiche Buster"
-ANNUAIRE_DB_ID = "2a2b91c4eed181178483d7a728caf8b6"  # « BDD Annuaire Busters »
-# « 📊 Bilan destaff par Buster » : une page par Buster, qui additionne ses demandes par rollup.
-# Une vue de la base des demandes ne sait pas agréger en une ligne par Buster, d'où cette
-# base. Le job y crée la page du Buster au besoin et y relie chacune de ses demandes.
-SYNTHESE_DB_ID = "fa57ac515bd047368e5812114d033ca0"
-DESTAFF_SYNTHESE = "Synthèse Buster"
-SYNTHESE_FICHE = "Fiche Buster"
 
 # Owner d'un besoin. `Owner` est une relation vers l'annuaire, qu'une automatisation Notion
 # ne sait pas utiliser comme destinataire : le job recopie le compte Notion de l'owner
@@ -139,13 +152,7 @@ SYNTHESE_FICHE = "Fiche Buster"
 # le lien `Suivi` est vide, le job pose `Suivi demandé le`, ce qui déclenche le mail
 # Notion demandant à l'owner de créer et déclarer sa page de suivi (relance à 7 jours).
 PROP_OWNER_COMPTE = "Owner (compte)"
-# Même principe pour les contributeurs (2026-10-08) : la vue « 🌟 Mon impact » filtre sur
-# « moi », ce qu'une relation vers l'annuaire ne permet pas — il faut des comptes Notion.
-PROP_CONTRIBUTEURS_LIES = "Contributeurs"
-PROP_CONTRIBUTEURS_COMPTES = "Contributeurs (comptes)"
-PROP_SUIVI = "Suivi"
 PROP_SUIVI_DEMANDE = "Suivi demandé le"
-ANNUAIRE_PERSONNE = "Person"
 SUIVI_RELANCE_JOURS = 7
 ETAT_CADRAGE = "Cadrage"
 ETAT_EN_COURS = "En cours d'implémentation"
@@ -155,12 +162,6 @@ ETATS_SUIVI_ATTENDU = {ETAT_CADRAGE, ETAT_EN_COURS}
 PROP_APPEL_CONTRIBUTEURS = "Appel contributeurs le"
 PROP_RELANCE_CONTRIBUTEURS = "Relance contributeurs le"
 APPEL_RELANCE_JOURS = 21
-# Base « Pages de suivi des besoins », alimentée par le formulaire « Déclarer la page de
-# suivi » : un owner n'a qu'un accès en lecture à la base des besoins, il déclare donc
-# son lien ici et le job le recopie dans la colonne `Suivi` du besoin.
-SUIVI_DECLARATIONS_DB_ID = "8ecc3c43d7354082a87b485b1961c058"  # « Pages de suivi des projets »
-DECLARATION_LIEN = "Lien"
-DECLARATION_RECOPIE = "Recopié"
 
 # Initiatives (2026-12) : un projet déjà lancé ou terminé par un Buster, déclaré via le
 # formulaire « Déclarer une initiative ». Pas de Go / No-go : des automatisations Notion
@@ -170,101 +171,6 @@ DECLARATION_RECOPIE = "Recopié"
 PROP_ORIGINE = "Origine"
 ORIGINE_INITIATIVE = "Initiative"
 PROP_AVANCEMENT = "Avancement déclaré"
-
-# Registre prime communautaire (2026-12) : une ligne par contribution, créée à partir de
-# l'envoi d'un Buster dans une base source (VT, coaching…). À la création, Notion recopie
-# la date et l'auteur de l'envoi dans le registre, puis en déduit le semestre. Un Buster
-# peut ensuite modifier son envoi (« Access to submission : Can edit » sur les
-# formulaires), mais Notion ne reporte rien : une date déplacée de juin à septembre
-# resterait comptée en S1. Le job resynchronise donc la date, les auteurs et le semestre
-# tant que la ligne n'est pas tranchée par le comité. Une fois la ligne Validée ou
-# Refusée, ou si un semestre Clôturé est concerné, il ne touche à rien et laisse une note
-# dans « Commentaire comité » : c'est au comité de décider.
-REGISTRE_DB_ID = "429b91c4eed1819ebeb4f0ed6f99d44a"
-SEMESTRES_DB_ID = "dc559465f9f5490890b50fb7e4e43766"
-# Relation du registre → id de la base source. Toutes ces bases nomment « Date » et
-# « Auteur » leurs champs. Projets et Klif n'y sont pas : leurs lignes sont posées par
-# le comité, pas par un formulaire que le Buster peut rouvrir.
-REGISTRE_SOURCES = {
-    "Source · VT": "9ba21440855d4d5ca05c0c5043f304fe",
-    "Source · Coaching": "432b91c4eed18198a4fbe2866a4bcc6f",
-    "Source · Action communautaire": "3663bd331a324aa7b0f3ff7816ca3aaa",
-    "Source · Action commerciale": "4e24866dc0904cc3a2f30d27e1217950",
-    "Source · Présentation": "2a3b91c4eed18084b312ddcc72685517",
-}
-SOURCE_DATE = "Date"
-SOURCE_AUTEUR = "Auteur"
-REG_DATE = "Date"
-REG_AUTEUR = "Auteur"
-REG_FICHE = "Auteur (fiche Annuaire)"
-REG_MANAGER = "Auteur manager"
-REG_SEMESTRE = "Semestre"
-REG_VALIDATION = "Validation comité"
-REG_COMMENTAIRE = "Commentaire comité"
-# Un coaching d'un Buster de sa propre équipe ne compte pas. Le job le déduit de
-# l'annuaire (colonne Manager de la fiche du Buster coaché) tant que le comité n'a
-# pas tranché : champ vide ou « À vérifier », valeur que l'automatisation Notion pose
-# à la création de la ligne. Il ne remplace jamais un Oui ou un Non.
-REG_MANAGE = "Managé par l'auteur ?"
-MANAGE_A_VERIFIER = "À vérifier"
-REG_SOURCE_COACHING = "Source · Coaching"
-COACHING_COACHE = "Buster coaché"
-VALIDATIONS_FIGEES = {"Validée", "Refusée"}
-SEMESTRE_DEBUT = "Début"
-SEMESTRE_STATUT = "Statut"
-SEMESTRE_CLOTURE = "Clôturé"
-ANNUAIRE_MANAGER = "Manager"
-
-DRY_RUN = os.environ.get("DRY_RUN") == "1"
-
-
-class ConfigError(RuntimeError):
-    pass
-
-
-def env(name):
-    value = os.environ.get(name)
-    if not value:
-        raise ConfigError(f"variable d'environnement manquante : {name}")
-    return value
-
-
-def sans_tirets(identifiant):
-    return (identifiant or "").replace("-", "")
-
-
-def notion_request(method, path, token, payload=None):
-    request = urllib.request.Request(
-        f"{NOTION_API}{path}",
-        method=method,
-        data=json.dumps(payload).encode() if payload is not None else None,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Notion-Version": NOTION_VERSION,
-            "Content-Type": "application/json",
-        },
-    )
-    try:
-        with urllib.request.urlopen(request) as response:
-            return json.load(response)
-    except urllib.error.HTTPError as error:
-        detail = error.read().decode(errors="replace")
-        raise RuntimeError(f"Notion {method} {path} → {error.code} : {detail}") from error
-
-
-def pages_de_base(token, database_id, payload_base=None):
-    """Toutes les pages d'une base, pagination comprise."""
-    pages = []
-    cursor = None
-    while True:
-        payload = dict(payload_base or {})
-        if cursor:
-            payload["start_cursor"] = cursor
-        data = notion_request("POST", f"/databases/{database_id}/query", token, payload)
-        pages.extend(data["results"])
-        if not data.get("has_more"):
-            return pages
-        cursor = data["next_cursor"]
 
 
 def besoins_dans_etat(token, database_id, etat):
@@ -302,94 +208,10 @@ def index_candidatures(token, database_id):
     return index
 
 
-def relation_projet(props):
-    """Les pages liées par la relation vers la base des projets, sous son nom actuel ou ancien."""
-    prop = props.get(RELATION_PROJET) or props.get(RELATION_PROJET_AVANT_20261008) or {}
-    return prop.get("relation") or []
-
-
-def texte_titre(prop):
-    return "".join(part["plain_text"] for part in (prop or {}).get("title", [])).strip()
-
-
-def titre_de(props):
-    """Le titre de la page, quel que soit le nom de sa colonne titre.
-
-    Renommer la question titre d'un formulaire Notion renomme la colonne elle-même
-    (« Nom » est devenue « Titre du projet » le 2026-10-08) : on ne s'appuie donc pas
-    sur son nom.
-    """
-    for prop in props.values():
-        if prop.get("type") == "title":
-            return texte_titre(prop)
-    return ""
-
-
-def texte_riche(prop):
-    return "".join(part["plain_text"] for part in (prop or {}).get("rich_text", [])).strip()
-
-
-def coche(prop):
-    return bool((prop or {}).get("checkbox"))
-
-
-def nom_select(prop):
-    select = (prop or {}).get("select")
-    return select.get("name", "") if select else ""
-
-
-def date_debut(prop):
-    """Le `start` d'une propriété date, en objet date, ou None."""
-    valeur = (prop or {}).get("date")
-    if not valeur or not valeur.get("start"):
-        return None
-    return date.fromisoformat(valeur["start"][:10])
-
-
-def cocher(token, page_id, propriete):
-    if DRY_RUN:
-        print(f"    [dry-run] cocherait « {propriete} »")
-        return
-    notion_request(
-        "PATCH",
-        f"/pages/{page_id}",
-        token,
-        {"properties": {propriete: {"checkbox": True}}},
-    )
-
-
-def a_une_relation(prop):
-    return bool((prop or {}).get("relation"))
-
-
 def envoi_du(props, prop_dernier, intervalle, aujourdhui):
     """Vrai si aucun message n'est parti pour cette page depuis `intervalle` jours."""
     dernier = date_debut(props.get(prop_dernier))
     return dernier is None or (aujourdhui - dernier).days >= intervalle
-
-
-def ecrire_date(token, page_id, propriete, jour):
-    if DRY_RUN:
-        print(f"    [dry-run] ecrirait « {propriete} » = {jour}")
-        return
-    notion_request(
-        "PATCH",
-        f"/pages/{page_id}",
-        token,
-        {"properties": {propriete: {"date": {"start": jour.isoformat()}}}},
-    )
-
-
-def ecrire_select(token, page_id, propriete, valeur):
-    if DRY_RUN:
-        print(f"    [dry-run] passerait « {propriete} » à {valeur}")
-        return
-    notion_request(
-        "PATCH",
-        f"/pages/{page_id}",
-        token,
-        {"properties": {propriete: {"select": {"name": valeur}}}},
-    )
 
 
 def ecrire_periode(token, page_id, propriete, debut, fin):
@@ -430,14 +252,6 @@ def derniere_tranche(debut, fin, aujourdhui, jours=SUIVI_INTERCONTRAT_JOURS):
     return tranche_debut, tranche_fin
 
 
-def titre_page(props):
-    """Le titre d'une page, quel que soit le nom de sa propriété titre."""
-    for prop in props.values():
-        if prop.get("type") == "title":
-            return texte_titre(prop) or "(sans titre)"
-    return "(sans titre)"
-
-
 def appliquer_nogos(token, database_id):
     """Passe en Rejeté les besoins en No-go dont le Motif de rejet est rempli.
 
@@ -470,72 +284,6 @@ def appliquer_nogos(token, database_id):
         rejetes += 1
         print(f"  → rejeté : {nom}")
     return rejetes
-
-
-def ecrire_proprietes(token, page_id, proprietes, description):
-    if DRY_RUN:
-        print(f"    [dry-run] ecrirait {description}")
-        return
-    notion_request("PATCH", f"/pages/{page_id}", token, {"properties": proprietes})
-
-
-def recopier_declarations_suivi(token, database_id):
-    """Recopie dans `Suivi` du besoin les liens déclarés par les owners via le formulaire."""
-    declarations = pages_de_base(
-        token, database_id, {"filter": {"property": DECLARATION_RECOPIE, "checkbox": {"equals": False}}}
-    )
-    recopies = 0
-    for decl in declarations:
-        props = decl["properties"]
-        besoins = relation_projet(props)
-        lien = (props.get(DECLARATION_LIEN) or {}).get("url")
-        if not besoins or not lien:
-            print("  · déclaration incomplète ignorée")
-            continue
-        ecrire_proprietes(token, besoins[0]["id"], {PROP_SUIVI: {"url": lien}}, f"« {PROP_SUIVI} » = {lien}")
-        cocher(token, decl["id"], DECLARATION_RECOPIE)
-        recopies += 1
-        print(f"  → lien de suivi recopié : {lien}")
-    return recopies
-
-
-def compte_owner(token, owner_page_id, cache):
-    """Le compte Notion (id utilisateur) de l'owner, lu dans sa fiche annuaire."""
-    if owner_page_id not in cache:
-        fiche = notion_request("GET", f"/pages/{owner_page_id}", token)
-        personnes = (fiche["properties"].get(ANNUAIRE_PERSONNE) or {}).get("people") or []
-        cache[owner_page_id] = personnes[0]["id"] if personnes else None
-    return cache[owner_page_id]
-
-
-def recopier_comptes_contributeurs(token, database_id):
-    """Recopie dans `Contributeurs (comptes)` les comptes Notion des fiches `Contributeurs`.
-
-    Tient la colonne à jour dans les deux sens (ajout et retrait d'un contributeur).
-    Retourne le nombre de projets mis à jour.
-    """
-    cache, maj = {}, 0
-    for page in pages_de_base(token, database_id):
-        props = page["properties"]
-        if PROP_CONTRIBUTEURS_COMPTES not in props:
-            print(f"  ! colonne « {PROP_CONTRIBUTEURS_COMPTES} » absente : rien à recopier")
-            return 0
-        fiches = (props.get(PROP_CONTRIBUTEURS_LIES) or {}).get("relation") or []
-        comptes = []
-        for fiche in fiches:
-            compte = compte_owner(token, fiche["id"], cache)
-            if compte and compte not in comptes:
-                comptes.append(compte)
-        actuels = [p["id"] for p in (props.get(PROP_CONTRIBUTEURS_COMPTES) or {}).get("people") or []]
-        if sorted(actuels) != sorted(comptes):
-            ecrire_proprietes(
-                token,
-                page["id"],
-                {PROP_CONTRIBUTEURS_COMPTES: {"people": [{"id": c} for c in comptes]}},
-                f"« {PROP_CONTRIBUTEURS_COMPTES} »",
-            )
-            maj += 1
-    return maj
 
 
 def suivre_owners(token, database_id, aujourdhui):
@@ -584,70 +332,6 @@ def suivre_owners(token, database_id, aujourdhui):
         compteurs["demande"] += 1
         print(f"  → page de suivi demandée à l'owner : {nom}")
     return compteurs
-
-
-def fiche_du_createur(token, createur, cache):
-    """L'id de la fiche annuaire dont `Person` est ce compte Notion, ou None."""
-    if createur not in cache:
-        fiches = pages_de_base(
-            token, ANNUAIRE_DB_ID, {"filter": {"property": ANNUAIRE_PERSONNE, "people": {"contains": createur}}}
-        )
-        cache[createur] = fiches[0] if fiches else None
-    return cache[createur]
-
-
-def page_de_synthese(token, fiche, cache):
-    """L'id de la page de « Jours par Buster » liée à cette fiche annuaire, créée au besoin."""
-    if fiche["id"] not in cache:
-        pages = pages_de_base(
-            token, SYNTHESE_DB_ID, {"filter": {"property": SYNTHESE_FICHE, "relation": {"contains": fiche["id"]}}}
-        )
-        if pages:
-            cache[fiche["id"]] = pages[0]["id"]
-        else:
-            nom = texte_titre(fiche["properties"].get("Nom complet")) or "(sans nom)"
-            if DRY_RUN:
-                print(f"    [dry-run] creerait la ligne de synthese de {nom}")
-                cache[fiche["id"]] = None
-            else:
-                creee = notion_request("POST", "/pages", token, {
-                    "parent": {"database_id": SYNTHESE_DB_ID},
-                    "properties": {
-                        "Buster": {"title": [{"text": {"content": nom}}]},
-                        SYNTHESE_FICHE: {"relation": [{"id": fiche["id"]}]},
-                    },
-                })
-                cache[fiche["id"]] = creee["id"]
-                print(f"  → ligne de synthèse créée : {nom}")
-    return cache[fiche["id"]]
-
-
-def relier_fiches_buster(token, database_id):
-    """Relie chaque demande à la fiche annuaire de son créateur et à sa ligne de « Jours par Buster »."""
-    fiches, syntheses = {}, {}
-    reliees = 0
-    for page in pages_de_base(token, database_id):
-        props = page["properties"]
-        nom = titre_page(props)
-        createur = (page.get("created_by") or {}).get("id")
-        if not createur:
-            continue
-        fiche = fiche_du_createur(token, createur, fiches)
-        if not fiche:
-            print(f"  ! aucune fiche annuaire pour le créateur de : {nom}")
-            continue
-        a_ecrire = {}
-        if not a_une_relation(props.get(DESTAFF_FICHE)):
-            a_ecrire[DESTAFF_FICHE] = {"relation": [{"id": fiche["id"]}]}
-        if not a_une_relation(props.get(DESTAFF_SYNTHESE)):
-            synthese = page_de_synthese(token, fiche, syntheses)
-            if synthese:
-                a_ecrire[DESTAFF_SYNTHESE] = {"relation": [{"id": synthese}]}
-        if a_ecrire:
-            ecrire_proprietes(token, page["id"], a_ecrire, " et ".join(f"« {k} »" for k in a_ecrire))
-            reliees += 1
-            print(f"  → demande reliée au Buster : {nom}")
-    return reliees
 
 
 def avancer_destaffs(token, database_id, aujourdhui):
@@ -1120,19 +804,6 @@ def cree_le(page):
     return date.fromisoformat(page["created_time"][:10])
 
 
-def valeur_nombre(prop):
-    """Le nombre porté par une propriété number, formula ou rollup, ou 0."""
-    prop = prop or {}
-    for cle in ("formula", "rollup"):
-        if prop.get("type") == cle:
-            prop = prop.get(cle) or {}
-    return prop.get("number") or 0
-
-
-def noms_personnes(prop):
-    return ", ".join(p.get("name", "") for p in (prop or {}).get("people", []) if p.get("name"))
-
-
 def jour_fr(jour):
     return jour.strftime("%d/%m") if jour else "?"
 
@@ -1373,256 +1044,6 @@ def ecrire_recap_hebdo(token, database_id, candidatures_db, destaff_db, aujourdh
     print(f"  → récap {cle} écrit")
     return True
 
-
-def personnes(prop):
-    """[(id, nom)] d'une propriété personne, dans l'ordre."""
-    return [(p["id"], p.get("name") or p["id"][:8]) for p in (prop or {}).get("people") or []]
-
-
-def date_brute(prop):
-    """Le `start` d'une propriété date, tel quel (date ou date-heure), ou None."""
-    valeur = (prop or {}).get("date")
-    return valeur.get("start") if valeur else None
-
-
-def semestres_par_debut(token):
-    """[(début, id, titre, statut)] triés par début : un semestre court jusqu'au suivant."""
-    semestres = []
-    for page in pages_de_base(token, SEMESTRES_DB_ID):
-        props = page["properties"]
-        debut = date_debut(props.get(SEMESTRE_DEBUT))
-        if debut:
-            semestres.append((debut, page["id"], titre_de(props), nom_select(props.get(SEMESTRE_STATUT))))
-    return sorted(semestres)
-
-
-def semestre_de(jour, semestres):
-    """Le semestre (id, titre, statut) qui contient `jour`, ou None."""
-    trouve = None
-    for debut, page_id, titre, statut in semestres:
-        if debut <= jour:
-            trouve = (page_id, titre, statut)
-    return trouve
-
-
-def index_annuaire(token):
-    """Ce que le registre doit savoir de l'annuaire.
-
-    Retourne ({compte: id de fiche}, {comptes managers d'au moins un Buster},
-    {compte d'un Buster: comptes de ses managers}).
-    """
-    fiches, managers, managers_de = {}, set(), {}
-    for page in pages_de_base(token, ANNUAIRE_DB_ID):
-        props = page["properties"]
-        ses_managers = {compte for compte, _ in personnes(props.get(ANNUAIRE_MANAGER))}
-        for compte, _ in personnes(props.get(ANNUAIRE_PERSONNE)):
-            fiches.setdefault(compte, page["id"])
-            managers_de.setdefault(compte, set()).update(ses_managers)
-        managers |= ses_managers
-    return fiches, managers, managers_de
-
-
-def ecarts_registre(ligne, source, semestres, comparer_auteurs=True):
-    """Ce qui diffère entre une ligne du registre et son envoi.
-
-    Retourne (proprietes_a_ecrire, constats) : `constats` décrit chaque écart en clair,
-    pour le log et pour la note au comité. Un champ vidé dans la source n'est jamais
-    recopié : on ne fait pas disparaître une date ou un auteur du registre.
-    `comparer_auteurs` est faux pour une contribution éclatée en une ligne par personne.
-    """
-    a_ecrire, constats = {}, []
-
-    date_src = date_brute(source.get(SOURCE_DATE))
-    date_reg = date_brute(ligne.get(REG_DATE))
-    if date_src and (date_reg or "")[:10] != date_src[:10]:
-        a_ecrire[REG_DATE] = {"date": {"start": date_src}}
-        constats.append(f"date {(date_reg or 'vide')[:10]} → {date_src[:10]}")
-        nouveau = semestre_de(date.fromisoformat(date_src[:10]), semestres)
-        actuels = [r["id"] for r in (ligne.get(REG_SEMESTRE) or {}).get("relation") or []]
-        if nouveau and [sans_tirets(i) for i in actuels] != [sans_tirets(nouveau[0])]:
-            a_ecrire[REG_SEMESTRE] = {"relation": [{"id": nouveau[0]}]}
-            constats.append(f"semestre → {nouveau[1]}")
-
-    auteurs_src = personnes(source.get(SOURCE_AUTEUR))
-    auteurs_reg = personnes(ligne.get(REG_AUTEUR))
-    if comparer_auteurs and auteurs_src and {a for a, _ in auteurs_src} != {a for a, _ in auteurs_reg}:
-        a_ecrire[REG_AUTEUR] = {"people": [{"id": a} for a, _ in auteurs_src]}
-        avant = ", ".join(n for _, n in auteurs_reg) or "aucun"
-        apres = ", ".join(n for _, n in auteurs_src)
-        constats.append(f"auteurs {avant} → {apres}")
-
-    return a_ecrire, constats
-
-
-def semestres_touches(ligne, a_ecrire, semestres):
-    """Statuts des semestres concernés : l'actuel de la ligne et celui où elle irait."""
-    ids = [sans_tirets(r["id"]) for r in (ligne.get(REG_SEMESTRE) or {}).get("relation") or []]
-    ids += [sans_tirets(r["id"]) for r in (a_ecrire.get(REG_SEMESTRE) or {}).get("relation") or []]
-    return {statut for _, page_id, _, statut in semestres if sans_tirets(page_id) in ids}
-
-
-def noter_au_comite(token, page_id, ligne, note):
-    """Ajoute `note` à la fin du Commentaire comité, sans toucher au texte déjà là.
-
-    Rien n'est écrit si la même note y figure déjà : le job repasse toutes les deux
-    heures, il ne doit pas la répéter.
-    """
-    existant = (ligne.get(REG_COMMENTAIRE) or {}).get("rich_text") or []
-    if note in "".join(t.get("plain_text", "") for t in existant):
-        return False
-    separateur = "\n" if existant else ""
-    texte = existant + [{"type": "text", "text": {"content": f"{separateur}{note}"}}]
-    ecrire_proprietes(token, page_id, {REG_COMMENTAIRE: {"rich_text": texte}}, f"note au comité : {note}")
-    return True
-
-
-def completer_fiches(token, lignes, fiches, managers):
-    """Relie à l'annuaire les lignes ouvertes qui ne le sont pas encore. Retourne leur nombre.
-
-    Les automatisations Notion créent la ligne avec le compte de l'auteur, mais ne savent pas
-    retrouver sa fiche. Sans elle, « Auteur manager » reste décoché et une VT de manager,
-    exclue de la prime, n'est pas signalée au comité.
-    """
-    completees = 0
-    for page, _ in lignes:
-        ligne = page["properties"]
-        comptes = [c for c, _ in personnes(ligne.get(REG_AUTEUR))]
-        if not comptes or (ligne.get(REG_FICHE) or {}).get("relation"):
-            continue
-        if nom_select(ligne.get(REG_VALIDATION)) in VALIDATIONS_FIGEES:
-            continue
-        nom = titre_de(ligne)
-        liees = list(dict.fromkeys(fiches[c] for c in comptes if c in fiches))
-        if not liees:
-            print(f"  ! pas de fiche annuaire pour l'auteur de : {nom}")
-            continue
-        a_ecrire = {REG_FICHE: {"relation": [{"id": f} for f in liees]}}
-        # On coche, on ne décoche jamais : la case a pu être cochée à la main par le comité.
-        if any(c in managers for c in comptes):
-            a_ecrire[REG_MANAGER] = {"checkbox": True}
-        ecrire_proprietes(token, page["id"], a_ecrire, " et ".join(f"« {k} »" for k in a_ecrire))
-        completees += 1
-        print(f"  → fiche annuaire reliée : {nom}")
-    return completees
-
-
-def manage_par_auteur(auteurs, coaches, managers_de):
-    """« Oui » si un Buster coaché a l'un des auteurs pour manager, « Non » sinon.
-
-    « À vérifier » quand l'annuaire ne permet pas de conclure : Buster coaché non
-    renseigné, ou sans fiche.
-    """
-    if not coaches or any(c not in managers_de for c in coaches):
-        return MANAGE_A_VERIFIER
-    return "Oui" if any(managers_de[c] & set(auteurs) for c in coaches) else "Non"
-
-
-def completer_manage(token, lignes, coachings, managers_de):
-    """Remplit « Managé par l'auteur ? » sur les coachings ouverts pas encore tranchés. Retourne leur nombre."""
-    completees = 0
-    for page, liens in lignes:
-        ligne = page["properties"]
-        sources = [s for relation, s in liens if relation == REG_SOURCE_COACHING]
-        actuel = nom_select(ligne.get(REG_MANAGE))
-        if len(liens) != 1 or not sources or actuel not in (None, "", MANAGE_A_VERIFIER):
-            continue
-        if nom_select(ligne.get(REG_VALIDATION)) in VALIDATIONS_FIGEES:
-            continue
-        envoi = coachings.get(sources[0])
-        auteurs = [c for c, _ in personnes(ligne.get(REG_AUTEUR))]
-        if envoi is None or not auteurs:
-            continue
-        coaches = [c for c, _ in personnes(envoi["properties"].get(COACHING_COACHE))]
-        valeur = manage_par_auteur(auteurs, coaches, managers_de)
-        if valeur == actuel:
-            continue  # déjà « À vérifier » et toujours impossible à conclure
-        ecrire_proprietes(token, page["id"], {REG_MANAGE: {"select": {"name": valeur}}},
-                          f"« {REG_MANAGE} » = {valeur}")
-        completees += 1
-        print(f"  → managé par l'auteur : {valeur} : {titre_de(ligne)}")
-    return completees
-
-
-def synchroniser_registre(token):
-    """Reporte dans le registre les modifications faites par les Busters sur leurs envois."""
-    compteurs = {"synchronisée": 0, "signalée": 0, "reliée": 0, "managé": 0}
-    semestres = semestres_par_debut(token)
-    fiches, managers, managers_de = index_annuaire(token)
-
-    envois = {}
-    for relation, base in REGISTRE_SOURCES.items():
-        try:
-            envois[relation] = {sans_tirets(p["id"]): p for p in pages_de_base(token, base)}
-        except RuntimeError as erreur:
-            # Sans la base, impossible de distinguer un envoi supprimé d'un envoi
-            # inaccessible : on laisse ces lignes de côté plutôt que d'alerter à tort.
-            print(f"  ! {relation} illisible, ses lignes ne sont pas synchronisées : {erreur}")
-
-    lignes = []
-    for page in pages_de_base(token, REGISTRE_DB_ID):
-        liens = [
-            (relation, sans_tirets(r["id"]))
-            for relation in REGISTRE_SOURCES
-            for r in (page["properties"].get(relation) or {}).get("relation") or []
-        ]
-        lignes.append((page, liens))
-    # Une contribution à plusieurs a pu être éclatée en une ligne par personne (reprise du
-    # 2026-12-01) : chaque ligne porte alors un seul des auteurs de l'envoi. Y recopier les
-    # auteurs de l'envoi compterait plusieurs fois les mêmes personnes.
-    nb_lignes = {}
-    for _, liens in lignes:
-        for lien in liens:
-            nb_lignes[lien] = nb_lignes.get(lien, 0) + 1
-
-    compteurs["reliée"] = completer_fiches(token, lignes, fiches, managers)
-    if REG_SOURCE_COACHING in envois:
-        compteurs["managé"] = completer_manage(token, lignes, envois[REG_SOURCE_COACHING], managers_de)
-
-    for page, liens in lignes:
-        ligne = page["properties"]
-        nom = titre_de(ligne)
-        if len(liens) != 1 or liens[0][0] not in envois:
-            continue  # pas de source (reprise Excel, projet, Klif), ou plusieurs : à la main
-        relation, source_id = liens[0]
-        validation = nom_select(ligne.get(REG_VALIDATION))
-        envoi = envois[relation].get(sans_tirets(source_id))
-
-        if envoi is None:
-            if validation != "Refusée" and noter_au_comite(
-                token, page["id"], ligne, "⚠️ Envoi source supprimé par son auteur."
-            ):
-                compteurs["signalée"] += 1
-                print(f"  ⚠ envoi source supprimé : {nom}")
-            continue
-
-        a_ecrire, constats = ecarts_registre(
-            ligne, envoi["properties"], semestres, comparer_auteurs=nb_lignes[liens[0]] == 1
-        )
-        if not a_ecrire:
-            continue
-
-        if validation in VALIDATIONS_FIGEES or SEMESTRE_CLOTURE in semestres_touches(ligne, a_ecrire, semestres):
-            raison = f"ligne {validation}" if validation in VALIDATIONS_FIGEES else "semestre clôturé"
-            note = f"⚠️ Envoi modifié après coup ({raison}), non reporté : " + " ; ".join(constats) + "."
-            if noter_au_comite(token, page["id"], ligne, note):
-                compteurs["signalée"] += 1
-                print(f"  ⚠ {nom} : {' ; '.join(constats)} ({raison})")
-            continue
-
-        if REG_AUTEUR in a_ecrire:
-            comptes = [p["id"] for p in a_ecrire[REG_AUTEUR]["people"]]
-            liees = [fiches[c] for c in comptes if c in fiches]
-            a_ecrire[REG_FICHE] = {"relation": [{"id": f} for f in dict.fromkeys(liees)]}
-            a_ecrire[REG_MANAGER] = {"checkbox": any(c in managers for c in comptes)}
-            for compte in comptes:
-                if compte not in fiches:
-                    print(f"  ! pas de fiche annuaire pour un auteur de : {nom}")
-        ecrire_proprietes(token, page["id"], a_ecrire, " et ".join(f"« {k} »" for k in a_ecrire))
-        compteurs["synchronisée"] += 1
-        print(f"  → {nom} : {' ; '.join(constats)}")
-    return compteurs
-
-
 def main():
     token = env("NOTION_TOKEN")
     database_id = env("NOTION_DATABASE_ID")
@@ -1650,17 +1071,10 @@ def main():
         print("! NOTION_CANDIDATURES_DB_ID absent : les relances ne citeront pas le nombre de candidatures.")
 
     # Avant les annonces : un besoin dont l'owner vient d'être choisi quitte Publication.
-    # Comme l'annuaire et le bilan destaff, l'id a une valeur par défaut : le secret GitHub
-    # n'avait jamais été créé et la recopie des liens ne tournait pas en prod.
-    suivi_db = os.environ.get("NOTION_SUIVI_BESOINS_DB_ID") or SUIVI_DECLARATIONS_DB_ID
+    # Les liens de suivi déclarés ont été recopiés juste avant par maintenance.py.
     print("Owners et pages de suivi")
-    if suivi_db:
-        print(f"  {recopier_declarations_suivi(token, suivi_db)} lien(s) de suivi recopié(s)")
-    else:
-        print("  ! NOTION_SUIVI_BESOINS_DB_ID absent : liens déclarés par les owners non recopiés.")
     o = suivre_owners(token, database_id, aujourdhui)
-    print(f"  {o['compte']} compte(s) d'owner renseigné(s), {o['cadrage']} passage(s) en Cadrage, {o['demande']} demande(s) de page de suivi")
-    print(f"  {recopier_comptes_contributeurs(token, database_id)} projet(s) aux comptes de contributeurs mis à jour\n")
+    print(f"  {o['compte']} compte(s) d'owner renseigné(s), {o['cadrage']} passage(s) en Cadrage, {o['demande']} demande(s) de page de suivi\n")
 
     pages = besoins_dans_etat(token, database_id, "Publication")
     print(f"{len(pages)} besoin(s) en État = Publication")
@@ -1699,19 +1113,8 @@ def main():
         print("\nDemandes de destaff et d'intercontrat")
         c = avancer_destaffs(token, destaff_db, aujourdhui)
         print(f"  {c['refusé']} refusée(s), {c['en cours']} passée(s) en cours, {c['suivi']} rappel(s) de suivi, {c['terminé']} terminée(s), {c['relance']} relance(s) de bilan")
-        print(f"  {relier_fiches_buster(token, destaff_db)} demande(s) reliée(s) à leur Buster")
     else:
         print("! NOTION_DESTAFF_DB_ID absent : demandes de destaff non traitées.")
-
-    print("\nRegistre prime : report des envois modifiés")
-    try:
-        r = synchroniser_registre(token)
-        print(f"  {r['synchronisée']} ligne(s) resynchronisée(s), {r['signalée']} signalée(s) au comité, "
-              f"{r['reliée']} reliée(s) à l'annuaire, {r['managé']} coaching(s) renseigné(s) en « managé par l'auteur »")
-    except RuntimeError as erreur:
-        # Un échec ici (base non partagée avec l'intégration…) ne doit pas priver
-        # les Busters du récap hebdo qui suit.
-        print(f"  ! synchronisation du registre impossible : {erreur}")
 
     print("\nRécap hebdomadaire")
     ecrire_recap_hebdo(token, database_id, candidatures_db, destaff_db, aujourdhui)
