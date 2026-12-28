@@ -262,7 +262,7 @@ coachings, actions communautaires, actions commerciales, présentations ; champs
 | contribution éclatée en une ligne par personne (reprise du 2026-12-01 : plusieurs lignes pour un même envoi) | la date est suivie, pas les auteurs : les recopier compterait plusieurs fois les mêmes personnes. Un co-auteur ajouté ensuite se traite à la main |
 | champ vidé dans l'envoi | ignoré : on ne vide jamais le registre |
 | `Auteur (fiche Annuaire)` vide sur une ligne `À valider` ou `Reportée`, quelle que soit sa source | relie la fiche de l'auteur, et coche `Auteur manager` s'il manage au moins un Buster (les automatisations Notion qui créent la ligne ne savent pas le faire) |
-| coaching `À valider` ou `Reportée` avec `Managé par l'auteur ?` vide ou à `À vérifier` (valeur posée par l'automatisation à la création) | le remplit d'après l'annuaire : `Oui` si le `Manager` de la fiche du `Buster coaché` est l'auteur, `Non` sinon, `À vérifier` si le Buster coaché est vide ou sans fiche. Un `Oui` ou un `Non` n'est jamais remplacé |
+| coaching `À valider` ou `Reportée` avec `Managé par l'auteur ?` vide ou à `À vérifier` (valeur posée par l'automatisation à la création) | le remplit d'après l'annuaire : `Oui` si l'un des auteurs est le `Manager` de la fiche de **chaque** `Buster coaché`, `Non` si ce n'est le cas pour aucun, `À vérifier` s'il l'est pour une partie seulement (atelier ouvert à l'équipe de l'auteur et à d'autres : au comité de trancher) ou si un Buster coaché est vide ou sans fiche. Un `Oui` ou un `Non` n'est jamais remplacé |
 | ligne sans source (reprise Excel), projet, Klif, ou plusieurs sources | ignorée (sauf pour la fiche annuaire) |
 
 Les notes sont ajoutées après le texte du comité, sans le modifier, et jamais deux fois.
