@@ -1463,9 +1463,39 @@ def noter_au_comite(token, page_id, ligne, note):
     return True
 
 
+def completer_fiches(token, lignes, fiches, managers):
+    """Relie à l'annuaire les lignes ouvertes qui ne le sont pas encore. Retourne leur nombre.
+
+    Les automatisations Notion créent la ligne avec le compte de l'auteur, mais ne savent pas
+    retrouver sa fiche. Sans elle, « Auteur manager » reste décoché et une VT de manager,
+    exclue de la prime, n'est pas signalée au comité.
+    """
+    completees = 0
+    for page, _ in lignes:
+        ligne = page["properties"]
+        comptes = [c for c, _ in personnes(ligne.get(REG_AUTEUR))]
+        if not comptes or (ligne.get(REG_FICHE) or {}).get("relation"):
+            continue
+        if nom_select(ligne.get(REG_VALIDATION)) in VALIDATIONS_FIGEES:
+            continue
+        nom = titre_de(ligne)
+        liees = list(dict.fromkeys(fiches[c] for c in comptes if c in fiches))
+        if not liees:
+            print(f"  ! pas de fiche annuaire pour l'auteur de : {nom}")
+            continue
+        a_ecrire = {REG_FICHE: {"relation": [{"id": f} for f in liees]}}
+        # On coche, on ne décoche jamais : la case a pu être cochée à la main par le comité.
+        if any(c in managers for c in comptes):
+            a_ecrire[REG_MANAGER] = {"checkbox": True}
+        ecrire_proprietes(token, page["id"], a_ecrire, " et ".join(f"« {k} »" for k in a_ecrire))
+        completees += 1
+        print(f"  → fiche annuaire reliée : {nom}")
+    return completees
+
+
 def synchroniser_registre(token):
     """Reporte dans le registre les modifications faites par les Busters sur leurs envois."""
-    compteurs = {"synchronisée": 0, "signalée": 0}
+    compteurs = {"synchronisée": 0, "signalée": 0, "reliée": 0}
     semestres = semestres_par_debut(token)
     fiches, managers = index_annuaire(token)
 
@@ -1493,6 +1523,8 @@ def synchroniser_registre(token):
     for _, liens in lignes:
         for lien in liens:
             nb_lignes[lien] = nb_lignes.get(lien, 0) + 1
+
+    compteurs["reliée"] = completer_fiches(token, lignes, fiches, managers)
 
     for page, liens in lignes:
         ligne = page["properties"]
@@ -1622,7 +1654,8 @@ def main():
     print("\nRegistre prime : report des envois modifiés")
     try:
         r = synchroniser_registre(token)
-        print(f"  {r['synchronisée']} ligne(s) resynchronisée(s), {r['signalée']} signalée(s) au comité")
+        print(f"  {r['synchronisée']} ligne(s) resynchronisée(s), {r['signalée']} signalée(s) au comité, "
+              f"{r['reliée']} reliée(s) à l'annuaire")
     except RuntimeError as erreur:
         # Un échec ici (base non partagée avec l'intégration…) ne doit pas priver
         # les Busters du récap hebdo qui suit.
