@@ -1,4 +1,4 @@
-name: Notifier les besoins internes
+name: "Contribuer à CB : maintenance et notifications"
 
 on:
   schedule:
